@@ -260,9 +260,10 @@ class GenerationTests(unittest.TestCase):
             self.assertEqual((code, len(calls)), (1, 2))  # the export is not started again
             self.assertEqual(stderr, "ERROR: Layout or export failed (-6).\n")
 
-        code, stderr, calls = attempts([-6])
-        self.assertEqual((code, len(calls)), (1, 1))  # elsewhere a signal is an ordinary failure
-        self.assertEqual(stderr, "ERROR: Handwriting generation failed (-6).\n")
+        with patch.object(sys, "platform", "linux"):  # elsewhere a signal is an ordinary failure
+            code, stderr, calls = attempts([-6])
+            self.assertEqual((code, len(calls)), (1, 1))
+            self.assertEqual(stderr, "ERROR: Handwriting generation failed (-6).\n")
 
     def test_interrupt_and_a_malformed_command_line(self):
         def interrupted(command, env=None, **options):
