@@ -1,0 +1,24 @@
+# Upstream clone, model weights, package environments, and local caches.
+/model/
+.venv/
+.cache/
+node_modules/
+__pycache__/
+*.py[cod]
+*.pt
+*.pth
+*.safetensors
+
+# User material and local instructions.
+/generations/
+/references/*
+!/references/README.md
+/AGENTS.md
+/tools/scrawler/PLAN.md
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+.DS_Store
+Thumbs.db

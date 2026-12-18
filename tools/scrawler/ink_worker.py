@@ -1,0 +1,58 @@
+"""Run handwriting in a disposable process tied to its Windows launcher."""
+
+import argparse
+import ctypes
+from ctypes import wintypes
+import os
+import sys
+from threading import Thread
+
+
+def stop_with_launcher(pid):
+    if sys.platform != "win32":
+        return
+    synchronize = 0x00100000
+    infinite = 0xFFFFFFFF
+    wait_timeout = 258
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    handle = kernel.OpenProcess(synchronize, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if kernel.WaitForSingleObject(handle, 0) != wait_timeout:
+        kernel.CloseHandle(handle)
+        raise SystemExit("The handwriting launcher has already exited.")
+
+    def wait_for_launcher():
+        result = kernel.WaitForSingleObject(handle, infinite)
+        kernel.CloseHandle(handle)
+        if result == 0:
+            # The cache is written by atomic replacement. An orphaned worker
+            # can exit immediately and Windows releases its CUDA context.
+            os._exit(130)
+
+    Thread(target=wait_for_launcher, name="Scrawler launcher monitor", daemon=True).start()
+
+
+def main():
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--launcher-pid", type=int, required=True)
+    args, ink_args = parser.parse_known_args()
+    stop_with_launcher(args.launcher_pid)
+    sys.argv[1:] = ink_args
+
+    from ink import main as generate_ink
+
+    generate_ink()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit(130)
