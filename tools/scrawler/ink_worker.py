@@ -53,11 +53,29 @@ def stop_with_launcher(pid):
     Thread(target=wait_for_launcher, name="Scrawler launcher monitor", daemon=True).start()
 
 
+def wants_no_mkldnn(environ) -> bool:
+    """Whether SCRAWLER_DISABLE_MKLDNN asks to switch oneDNN off."""
+    return environ.get("SCRAWLER_DISABLE_MKLDNN", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def disable_mkldnn_if_requested():
+    """SCRAWLER_DISABLE_MKLDNN=1: oneDNN stays off for this process.
+
+    Some virtual machines report an ARM processor on which the LSTM of the recogniser fails with
+    "could not create a primitive"; the generic CPU kernels work there.
+    """
+    if wants_no_mkldnn(os.environ):
+        import torch
+
+        torch.backends.mkldnn.enabled = False
+
+
 def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--launcher-pid", type=int, required=True)
     args, ink_args = parser.parse_known_args()
     stop_with_launcher(args.launcher_pid)
+    disable_mkldnn_if_requested()
     sys.argv[1:] = ink_args
 
     from ink import main as generate_ink

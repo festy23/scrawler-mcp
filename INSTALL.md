@@ -79,7 +79,7 @@ uv run --no-project --python 3.12 tools/scrawler/install.py
 
 У кода Scrawler-open лицензия Apache-2.0, у весов CC BY-NC 4.0. Для двуязычной модели и трассировщика авторы дополнительно указывают режим некоммерческого исследования. [Исходники модели](https://github.com/Levos06/Scrawler-open), [карточка весов](https://huggingface.co/levossadtchi/Scrawler-open), [условия трассировщика](https://github.com/Levos06/Scrawler-open/blob/ed97ff135c8aee81236265cba5a3ec783ee60fab/trace/TRAINING_DATA.md)
 
-При совместимой сборке PyTorch и драйвере NVIDIA генератор автоматически использует CUDA, на Apple Silicon — MPS, иначе считает на CPU. [Выбор сборки PyTorch в uv](https://docs.astral.sh/uv/guides/integration/pytorch/#automatic-backend-selection) CPU подходит для работы, но генерация может занимать значительно больше времени. Чтобы заставить модель считать на CPU в текущем сеансе, задайте `SCRAWLER_DEVICE=cpu`.
+При совместимой сборке PyTorch и драйвере NVIDIA генератор автоматически использует CUDA, на Apple Silicon — MPS, иначе считает на CPU. [Выбор сборки PyTorch в uv](https://docs.astral.sh/uv/guides/integration/pytorch/#automatic-backend-selection) CPU подходит для работы, но генерация может занимать значительно больше времени. Переменная `SCRAWLER_DEVICE=cpu` заставляет модель считать на CPU в текущем сеансе. Если на CPU PyTorch останавливается с `could not create a primitive`, задайте также `SCRAWLER_DISABLE_MKLDNN=1`: библиотека oneDNN отключается, и распознаватель работает на универсальных ядрах. Так бывает в виртуальных машинах с процессором ARM, например на виртуальной машине GitHub, где автоматическая проверка поэтому считает на CPU.
 
 Установщик запоминает найденные пути к `uv` и `node` в `.scrawler-install.json`. Настольные клиенты на macOS и Linux запускают сервер без `PATH` оболочки, поэтому сервер и генератор ищут эти программы сначала в записи установщика и только затем в `PATH`. После переустановки Node.js или `uv` в другое место запустите установщик ещё раз без `--check-only`.
 
@@ -183,6 +183,7 @@ New-Item -ItemType Directory -Force ./generations | Out-Null
 | MathJax отсутствует | Запустите установщик либо выполните `npm --prefix ./model/tools/mathjax ci` из корня. |
 | `CUDA available False` на машине с NVIDIA | Проверьте драйвер, `nvidia-smi` и сборку PyTorch. Для расчёта на CPU задайте `SCRAWLER_DEVICE=cpu`. |
 | На Mac генерация оборвалась с `Handwriting generation failed` и отрицательным кодом | Ускоритель Metal остановил процесс штрихов. Генератор один раз повторяет штрихи на CPU сам; чтобы всегда считать на CPU, задайте `SCRAWLER_DEVICE=cpu`. |
+| `RuntimeError: could not create a primitive` при расчёте на CPU | oneDNN не может собрать ядро распознавателя на этом процессоре. Задайте `SCRAWLER_DISABLE_MKLDNN=1`. |
 | MCP-клиент отвечает `Missing uv` или `model/.venv` | Запустите установщик без `--check-only`, затем перезапустите клиент. |
 | Не найден `references/my_line.*` | Генератор возьмёт публичный эталон HWR200. Свой подготовьте по шагу 4. |
 | `output` уже существует | Сохраните прежний результат под другим именем и повторите команду. |

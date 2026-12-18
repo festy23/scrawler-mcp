@@ -183,7 +183,9 @@ def _process(work, args):
     draft = work / "pdf-flow.scrawler"
     _write(draft, markup(1, sections, figures))
     blocks, = parse_sources([draft])
-    _run("ink.py", PYTHON, [draft, "--ref", reference, "--ref-text", reference_text], MODEL)
+    # The worker exits together with this process and honours SCRAWLER_DISABLE_MKLDNN, as in generate.py.
+    _run("ink_worker.py", PYTHON, ["--launcher-pid", os.getpid(), draft, "--ref", reference, "--ref-text", reference_text],
+         MODEL)
 
     cache = _read(work / "ink-cache.json")["items"]
     seed = options["seed"]

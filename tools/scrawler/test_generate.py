@@ -4,6 +4,7 @@ No model, uv or GPU is run: the children are recorded, or a one-line Python proc
 """
 
 import contextlib
+from importlib.util import find_spec
 import io
 import json
 import os
@@ -373,6 +374,24 @@ class GenerationTests(unittest.TestCase):
 
 
 class LauncherMonitorTests(unittest.TestCase):
+    def test_scrawler_disable_mkldnn_is_read_from_the_environment(self):
+        values = ("1", " true ", "YES", "on", "", "0", "false", "off")
+        self.assertEqual([ink_worker.wants_no_mkldnn({"SCRAWLER_DISABLE_MKLDNN": value}) for value in values],
+                         [True, True, True, True, False, False, False, False])
+        self.assertFalse(ink_worker.wants_no_mkldnn({}))
+
+    @unittest.skipUnless(find_spec("torch"), "needs PyTorch, which only the model environment has")
+    def test_the_switch_turns_one_dnn_off_in_the_model_process(self):
+        import torch
+
+        self.addCleanup(setattr, torch.backends.mkldnn, "enabled", True)
+        with patch.dict(os.environ, {"SCRAWLER_DISABLE_MKLDNN": "1"}):
+            ink_worker.disable_mkldnn_if_requested()
+            self.assertFalse(torch.backends.mkldnn.enabled)
+        with patch.dict(os.environ, {"SCRAWLER_DISABLE_MKLDNN": "0"}):
+            ink_worker.disable_mkldnn_if_requested()
+            self.assertFalse(torch.backends.mkldnn.enabled)  # the switch never turns oneDNN back on
+
     def test_a_posix_worker_without_its_launcher_exits_at_once(self):
         with patch.object(sys, "platform", "linux"), patch("os.getppid", return_value=1):
             with self.assertRaises(SystemExit) as stopped:

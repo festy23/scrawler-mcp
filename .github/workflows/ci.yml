@@ -24,10 +24,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: windows-latest
+          - os: ubuntu-latest
+          # The hosted macOS machine has no real GPU: its Metal accelerator stops the process
+          # now and then, and oneDNN cannot build its CPU kernels on the virtual processor.
+          # The device is therefore chosen there by hand, the way a user can choose it.
+          - os: macos-latest
+            device: cpu
+            no_mkldnn: "1"
     env:
       PYTHONUTF8: "1"
       UV_HTTP_TIMEOUT: "300"
+      SCRAWLER_DEVICE: ${{ matrix.device || '' }}
+      SCRAWLER_DISABLE_MKLDNN: ${{ matrix.no_mkldnn || '' }}
     defaults:
       run:
         shell: bash
