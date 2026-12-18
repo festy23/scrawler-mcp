@@ -1,0 +1,70 @@
+name: CI
+
+# A clean installation from this checkout, the unit tests and one page generated
+# through the MCP server on every supported system.
+
+on:
+  push:
+    branches: [main]
+    paths: ["tools/scrawler/**", ".github/workflows/ci.yml", ".gitignore"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  install-and-generate:
+    name: Install and generate on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PYTHONUTF8: "1"
+      UV_HTTP_TIMEOUT: "300"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Locate the installed interpreters
+        id: python
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            echo "model=model/.venv/Scripts/python.exe" >> "$GITHUB_OUTPUT"
+            echo "mcp=tools/scrawler/mcp/.venv/Scripts/python.exe" >> "$GITHUB_OUTPUT"
+          else
+            echo "model=model/.venv/bin/python" >> "$GITHUB_OUTPUT"
+            echo "mcp=tools/scrawler/mcp/.venv/bin/python" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Scrawler
+        run: uv run --no-project --python 3.12 tools/scrawler/install.py --json --torch-backend cpu > install.json
+      - name: Show the installation
+        run: cat install.json
+      - name: Unit tests in the model environment
+        run: ${{ steps.python.outputs.model }} -X utf8 -B -m unittest discover -s tools/scrawler -p "test_*.py"
+      - name: Export tests
+        run: uv run --no-project --python 3.12 --with pymupdf --with pillow python -X utf8 -B -m unittest discover -s tools/scrawler -p test_export.py
+      - name: MCP server tests
+        run: ${{ steps.python.outputs.mcp }} -X utf8 -B -m unittest discover -s tools/scrawler -p test_mcp_server.py
+      - name: Generate the sample page through MCP
+        run: ${{ steps.python.outputs.mcp }} -X utf8 -B tools/scrawler/mcp_smoke.py --minimal-path --timeout 3000
+      - name: Keep the generated page
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sample-${{ matrix.os }}
+          path: |
+            generations/
+            install.json
+          if-no-files-found: ignore

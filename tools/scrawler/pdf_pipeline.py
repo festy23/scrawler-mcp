@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 
+import runtime
 from paginate import paginate
 from pdf_content import prepare_content
 from pdf_extract import extract_pdf
@@ -22,7 +23,7 @@ from source import parse_sources
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[1]
 MODEL = ROOT / "model"
-PYTHON = MODEL / ".venv/Scripts/python.exe"
+PYTHON = runtime.environment_python(MODEL / ".venv")
 DEFAULTS = {
     "pages": 0, "min_size_factor": None, "ocr": "auto", "ocr_lang": "rus+eng",
     "seed": 42, "margin_mm": 6, "check_seeds": 2,
@@ -95,7 +96,7 @@ def _snapshot_reference(work, args, job):
     else:
         original = (ROOT / "references/my_line.npy", ROOT / "references/my_line.txt")
     if not all(path.is_file() for path in original):
-        raise ValueError("Handwriting reference is missing. Supply both -Reference and -ReferenceText.")
+        raise ValueError("Handwriting reference is missing. Supply both --reference and --reference-text.")
     for source, target in zip(original, paths):
         if source.resolve() != target.resolve():
             shutil.copyfile(source, target)
@@ -105,7 +106,9 @@ def _snapshot_reference(work, args, job):
 
 
 def _run(script, interpreter, arguments, cwd):
-    subprocess.run([str(interpreter), str(TOOLS / script), *map(str, arguments)], cwd=cwd, check=True)
+    # Same child environment as generate.py: UTF-8 Python and the programs recorded by the installer.
+    environment = dict(os.environ, PYTHONUTF8="1", PATH=runtime.search_path())
+    subprocess.run([str(interpreter), str(TOOLS / script), *map(str, arguments)], cwd=cwd, check=True, env=environment)
 
 
 def _publish_sources(work, page_specs, figures):
@@ -231,24 +234,24 @@ def main():
     cli.add_argument("--prepare-only", action="store_true")
     args = cli.parse_args()
     if (args.reference is None) != (args.reference_text is None):
-        cli.error("-Reference and -ReferenceText must be supplied together.")
+        cli.error("--reference and --reference-text must be supplied together.")
     if args.pages is not None and not 0 <= args.pages <= 10000:
-        cli.error("-Pages must be between 0 (automatic) and 10000.")
+        cli.error("--pages must be between 0 (automatic) and 10000.")
     if args.check_seeds is not None and not 0 <= args.check_seeds <= 20:
-        cli.error("-CheckSeeds must be between 0 and 20.")
+        cli.error("--check-seeds must be between 0 and 20.")
     if args.margin_mm is not None and not 5 <= args.margin_mm <= 15:
-        cli.error("-MarginMm must be between 5 and 15.")
+        cli.error("--margin-mm must be between 5 and 15.")
     if args.min_size_factor is not None and not .76 <= args.min_size_factor <= 1:
-        cli.error("-MinSizeFactor must be between .76 and 1.")
+        cli.error("--min-size-factor must be between .76 and 1.")
     try:
         if args.input:
             if not args.input.is_file() or args.input.suffix.lower() != ".pdf":
-                raise ValueError("Pass an existing .pdf file as -InputFile.")
+                raise ValueError("Pass an existing .pdf file as --input.")
             work = _new_job(args.input)
         else:
             work = args.resume.resolve() / "work"
             if not (work / "pdf-job.json").is_file():
-                raise ValueError("-Resume must name a job directory containing work/pdf-job.json.")
+                raise ValueError("--resume must name a job directory containing work/pdf-job.json.")
         print(f"Job: {work.parent}", flush=True)
         with _lock(work):
             return _process(work, args)

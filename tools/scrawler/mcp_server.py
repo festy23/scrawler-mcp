@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from typing import Annotated, TypedDict
@@ -23,6 +24,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from PIL import Image as PillowImage
 from pydantic import Field
 
+from runtime import environment_python, search_path, tool_path
 from source import parse_marked_page
 
 
@@ -127,20 +129,21 @@ def reference_files(name: str | None) -> tuple[str, Path, bytes]:
     return "public_hwr200", npy, text.encode("utf-8")
 
 
-def powershell_path() -> str:
-    if sys.platform != "win32":
-        raise RuntimeError("Scrawler generation requires Windows PowerShell on Windows.")
-    shell = shutil.which("pwsh.exe") or shutil.which("powershell.exe")
-    if shell is None:
-        raise RuntimeError("PowerShell was not found on PATH.")
+def generator_path() -> list[str]:
+    """This interpreter running generate.py, after checking what the generator needs."""
     missing = []
-    if not (ROOT / "model/.venv/Scripts/python.exe").is_file():
-        missing.append("model/.venv/Scripts/python.exe")
-    if shutil.which("uv") is None:
-        missing.append("uv on PATH")
+    if not environment_python(ROOT / "model/.venv").is_file():
+        missing.append("model/.venv")
+    if tool_path("uv") is None:
+        missing.append("uv")
     if missing:
         raise RuntimeError(f"Missing {', '.join(missing)}. Follow INSTALL.md to prepare the generator.")
-    return shell
+    return [sys.executable, "-X", "utf8", str(Path(__file__).with_name("generate.py"))]
+
+
+# The generator runs in its own process group, so that a timeout stops it together with the model and export.
+PROCESS_OPTIONS = ({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32"
+                   else {"start_new_session": True})
 
 
 def generations_dir() -> Path:
@@ -166,15 +169,19 @@ def create_job(title: str) -> Path:
 async def stop_generation(process: asyncio.subprocess.Process) -> None:
     with CancelScope(shield=True):
         if process.returncode is None:
-            taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
-            try:
-                await asyncio.to_thread(
-                    subprocess.run, [str(taskkill), "/T", "/F", "/PID", str(process.pid)],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+            if sys.platform == "win32":
+                taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
+                try:
+                    await asyncio.to_thread(
+                        subprocess.run, [str(taskkill), "/T", "/F", "/PID", str(process.pid)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            else:
+                # The generator leads its own process group (see PROCESS_OPTIONS).
+                await asyncio.to_thread(kill_group, process.pid)
             if process.returncode is None:
                 try:
                     process.kill()
@@ -183,11 +190,19 @@ async def stop_generation(process: asyncio.subprocess.Process) -> None:
         await process.wait()
 
 
+def kill_group(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
 async def run_generator(command: list[str], log_path: Path, timeout: int) -> int:
+    environment = dict(os.environ, PYTHONUTF8="1", PATH=search_path())
     with log_path.open("wb") as log:
         process = await asyncio.create_subprocess_exec(
-            *command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            *command, cwd=ROOT, env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            **PROCESS_OPTIONS,
         )
         try:
             return await asyncio.wait_for(process.wait(), timeout)
@@ -258,7 +273,7 @@ async def generate_pages(
     if errors:
         return result({"status": "error", "code": "invalid_source", "errors": errors}, error=True)
     try:
-        shell = powershell_path()
+        generator = generator_path()
         reference_kind, npy, transcription = reference_files(reference_name)
     except (RuntimeError, OSError, ValueError) as exc:
         return result({"status": "error", "code": "setup_error", "message": str(exc)}, error=True)
@@ -277,12 +292,11 @@ async def generate_pages(
             shutil.copyfile(npy, reference / "sample.npy")
             (reference / "sample.txt").write_bytes(transcription)
             log = work / "generation.log"
-            command = [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                       "-File", str(Path(__file__).with_name("Invoke-McpGeneration.ps1")),
-                       "-Work", str(work), "-Seed", str(seed), "-MarginMm", str(margin_mm),
-                       "-CheckSeeds", str(check_seeds)]
+            command = [*generator, "--input", *map(str, paths), "--seed", str(seed), "--margin-mm", str(margin_mm),
+                       "--check-seeds", str(check_seeds),
+                       "--reference", str(reference / "sample.npy"), "--reference-text", str(reference / "sample.txt")]
             if check_only:
-                command.append("-CheckOnly")
+                command.append("--check-only")
             data.update(source_paths=[str(path) for path in paths], log_path=str(log),
                         reference={"kind": reference_kind, "name": npy.stem})
             (work / "request.json").write_text(json.dumps({**data, "title": title, "seed": seed,
@@ -297,7 +311,7 @@ async def generate_pages(
             data.update(log_summary(log, include_tail=bool(exit_code)), exit_code=exit_code)
             if exit_code:
                 return result({**data, "status": "error", "code": "generation_failed",
-                               "message": "Generate.ps1 returned an error. See generation.log."}, error=True)
+                               "message": "generate.py returned an error. See generation.log."}, error=True)
             return finish(job, data, len(paths), check_only)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return result({**data, "status": "error", "code": "job_error", "message": str(exc)}, error=True)

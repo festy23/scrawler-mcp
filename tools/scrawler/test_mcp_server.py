@@ -1,5 +1,6 @@
 """Unit and official SDK STDIO tests for the local MCP server."""
 
+import asyncio
 import base64
 import csv
 from datetime import timedelta
@@ -24,6 +25,7 @@ from mcp.types import ImageContent
 from PIL import Image
 
 import mcp_server
+import runtime
 
 
 PAGE = """// @page id=01 format=A4
@@ -39,6 +41,28 @@ def report(page_count):
             "recognition_warnings": [], "quality": {"summary": {}, "flagged": []}}
 
 
+async def running(pid):
+    """Whether a process still exists, polling briefly because a killed process needs a moment to go."""
+    if sys.platform == "win32":
+        tasklist = Path(os.environ["SystemRoot"]) / "System32/tasklist.exe"
+        for _ in range(20):
+            output = subprocess.check_output([str(tasklist), "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"])
+            entries = csv.reader(output.decode(errors="replace").splitlines())
+            if not any(row[1:2] == [str(pid)] for row in entries):
+                return False
+            await asyncio.sleep(0.5)
+        return True
+    for _ in range(20):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        await asyncio.sleep(0.5)
+    return True
+
+
 class LocalToolsTest(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
@@ -47,6 +71,19 @@ class LocalToolsTest(unittest.TestCase):
         patched = patch.object(mcp_server, "ROOT", self.root)
         patched.start()
         self.addCleanup(patched.stop)
+
+    def test_generator_needs_the_model_environment_and_uv(self):
+        with patch.object(mcp_server, "tool_path", lambda name: None):
+            with self.assertRaisesRegex(RuntimeError, "Missing model/.venv, uv"):
+                mcp_server.generator_path()
+            python = runtime.environment_python(self.root / "model/.venv")
+            python.parent.mkdir(parents=True)
+            python.touch()
+            with self.assertRaisesRegex(RuntimeError, "Missing uv"):
+                mcp_server.generator_path()
+        command = mcp_server.generator_path()
+        self.assertEqual(command[:3], [sys.executable, "-X", "utf8"])
+        self.assertTrue(command[3].endswith("generate.py"))
 
     def test_source_validation_requires_exactly_one_explicit_page(self):
         self.assertEqual(mcp_server.validate_sources([PAGE]), [])
@@ -105,7 +142,7 @@ from PIL import Image
 import mcp_server as server
 
 server.ROOT = Path(sys.argv[2]).resolve()
-server.powershell_path = lambda: 'powershell.exe'
+server.generator_path = lambda: [sys.executable, '-X', 'utf8', 'generate.py']
 
 async def generator(command, log, timeout):
     work = log.parent
@@ -113,11 +150,18 @@ async def generator(command, log, timeout):
     sources = sorted(work.glob('page_*.txt'))
     assert sources[0].read_text(encoding='utf-8').startswith('// @page')
     assert (work / 'reference/sample.txt').read_text(encoding='utf-8') == 'Пробная строка'
-    assert '-Seed' in command and '-MarginMm' in command and '-CheckSeeds' in command
+    assert command[:5] == [sys.executable, '-X', 'utf8', 'generate.py', '--input']
+    assert [Path(path) for path in command[5:command.index('--seed')]] == sources
+    options = dict(zip(command[command.index('--seed')::2], command[command.index('--seed') + 1::2]))
+    margin = float(options.pop('--margin-mm'))
+    assert margin == 6 and 5 <= margin <= 15, options
+    assert options == {'--seed': '42', '--check-seeds': '0',
+                       '--reference': str(work / 'reference/sample.npy'),
+                       '--reference-text': str(work / 'reference/sample.txt')}, options
     log.write_text('Symbols the classifier does not check: α β\n1 A4 pages.\n', encoding='utf-8')
     if timeout == 1:
         raise TimeoutError
-    if '-CheckOnly' in command:
+    if '--check-only' in command:
         report_name = 'layout-check.json'
     else:
         report_name = 'layout-report.json'
@@ -140,7 +184,6 @@ server.server.run(transport='stdio')
 
 
 class StdioTest(unittest.IsolatedAsyncioTestCase):
-    @unittest.skipUnless(sys.platform == "win32", "the generator runs on Windows")
     async def test_generator_timeout_terminates_process_tree(self):
         child_code = ("import subprocess, sys, time; "
                       "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
@@ -149,11 +192,23 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
             log = Path(temporary) / "generation.log"
             with self.assertRaises(TimeoutError):
                 await mcp_server.run_generator([sys.executable, "-c", child_code], log, 2)
-            child_pid = str(int(log.read_text(encoding="utf-8").strip()))
-            tasklist = Path(os.environ["SystemRoot"]) / "System32/tasklist.exe"
-            output = subprocess.check_output([str(tasklist), "/FI", f"PID eq {child_pid}", "/FO", "CSV", "/NH"])
-            entries = csv.reader(output.decode(errors="replace").splitlines())
-            self.assertFalse(any(row[1:2] == [child_pid] for row in entries))
+            child_pid = int(log.read_text(encoding="utf-8").strip())
+            self.assertFalse(await running(child_pid))
+
+    async def test_generator_children_get_utf8_and_the_recorded_path(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary).resolve()
+            program = folder / "tools" / ("node.exe" if os.name == "nt" else "node")
+            program.parent.mkdir()
+            program.touch()
+            program.chmod(0o755)
+            (folder / "record.json").write_text(json.dumps({"tools": {"node": str(program)}}), encoding="utf-8")
+            log = folder / "generation.log"
+            code = "import os; print(os.environ['PYTHONUTF8']); print(os.environ['PATH'].split(os.pathsep)[0])"
+            with patch.object(runtime, "INSTALL_RECORD", folder / "record.json"):
+                self.assertEqual(await mcp_server.run_generator([sys.executable, "-c", code], log, 60), 0)
+            utf8, first = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual((utf8, first), ("1", str(program.parent)))
 
     async def test_stdio_handshake_validation_generation_and_image(self):
         with TemporaryDirectory() as temporary:

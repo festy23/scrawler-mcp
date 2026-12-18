@@ -1,5 +1,7 @@
 # Upstream clone, model weights, package environments, and local caches.
 /model/
+.scrawler-model-*/
+/.scrawler-install.json
 .venv/
 .cache/
 node_modules/

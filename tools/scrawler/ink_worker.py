@@ -1,4 +1,4 @@
-"""Run handwriting in a disposable process tied to its Windows launcher."""
+"""Run handwriting in a disposable process that exits together with its launcher."""
 
 import argparse
 import ctypes
@@ -6,10 +6,24 @@ from ctypes import wintypes
 import os
 import sys
 from threading import Thread
+import time
 
 
 def stop_with_launcher(pid):
     if sys.platform != "win32":
+        # Linux and macOS have no process handle: the launcher is the direct
+        # parent, and an orphan gets another one.
+        if os.getppid() != pid:
+            raise SystemExit("The handwriting launcher has already exited.")
+
+        def wait_for_launcher():
+            while os.getppid() == pid:
+                time.sleep(0.5)
+            # The cache is written by atomic replacement. An orphaned worker
+            # can exit immediately.
+            os._exit(130)
+
+        Thread(target=wait_for_launcher, name="Scrawler launcher monitor", daemon=True).start()
         return
     synchronize = 0x00100000
     infinite = 0xFFFFFFFF

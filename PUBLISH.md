@@ -23,12 +23,14 @@ $publicFiles = @(
     'MCP.md'
     'PUBLISH.md'
     'references/README.md'
+    '.github/workflows/ci.yml'
+    'docs/example-page.png'
     'tools/scrawler/README.md'
-    'tools/scrawler/Generate.ps1'
-    'tools/scrawler/Install.ps1'
-    'tools/scrawler/Invoke-McpGeneration.ps1'
+    'tools/scrawler/generate.py'
+    'tools/scrawler/install.py'
+    'tools/scrawler/runtime.py'
     'tools/scrawler/mcp_server.py'
-    'tools/scrawler/Convert-Pdf.ps1'
+    'tools/scrawler/mcp_smoke.py'
     'tools/scrawler/export.py'
     'tools/scrawler/ink.py'
     'tools/scrawler/ink_worker.py'
@@ -41,7 +43,9 @@ $publicFiles = @(
     'tools/scrawler/pdf_pipeline.py'
     'tools/scrawler/source.py'
     'tools/scrawler/test_export.py'
+    'tools/scrawler/test_generate.py'
     'tools/scrawler/test_ink_shapes.py'
+    'tools/scrawler/test_install.py'
     'tools/scrawler/test_layout.py'
     'tools/scrawler/test_mcp_server.py'
     'tools/scrawler/test_legibility.py'
@@ -76,3 +80,17 @@ gh repo view OWNER/REPOSITORY --json nameWithOwner,visibility,url
 ```
 
 В результате `visibility` должно быть `PUBLIC`, а указанная ссылка открываться без входа. Для проверки установки склонируйте опубликованный репозиторий в отдельную папку и пройдите [INSTALL.md](INSTALL.md) до пробного PDF. Если удалённый репозиторий уже существует, используйте его проверенный HTTPS-адрес как `origin` и отправьте коммит в согласованную ветку. [Вход через GitHub CLI](https://cli.github.com/manual/gh_auth_login), [создание репозитория](https://cli.github.com/manual/gh_repo_create)
+
+## Обновите опубликованный репозиторий
+
+Публичный репозиторий [vocheat/scrawler-mcp](https://github.com/vocheat/scrawler-mcp) создан, и его адрес записан как `origin` в рабочей копии. После проверки изменений добавляйте только файлы из списка `$publicFiles` выше и отправляйте их в `main`.
+
+```powershell
+git add -- $publicFiles
+git status --short
+git commit -m 'Describe the change'
+git push origin main
+gh run list --limit 3
+```
+
+Каталоги `model/`, `generations/`, личные эталоны в `references/`, `.scrawler-install.json` и промежуточная папка `.scrawler-model-*` исключены `.gitignore`, поэтому они не попадут в коммит. После отправки изменений в `tools/scrawler/` GitHub Actions по `.github/workflows/ci.yml` выполняет чистую установку, тесты и пробную генерацию через MCP на Windows, Ubuntu и macOS. Результаты видны на вкладке **Actions** репозитория и по значку состояния в README.
