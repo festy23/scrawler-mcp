@@ -189,6 +189,7 @@ $2iI=2\pi i\left(\operatorname{Res}_{-3}f+\operatorname{Res}_{\infty}f\right).$
 ## Где проверено
 
 - **Windows 11, NVIDIA RTX 3070.** Чистая установка в новую папку с пробелом и кириллицей в пути, все тесты, генерация из командной строки, через MCP с обычным и с системным `PATH`, отдельная строка.
-- **Debian 13 в виртуальной машине Hyper-V, 4 vCPU без GPU.** Та же установка, тесты и генерация, отдельная строка.
+- **Debian 13 в виртуальной машине Hyper-V, 4 vCPU без GPU.** Та же установка, тесты и генерация, отдельная строка и сценарий «PDF → рукопись».
+- **macOS на Apple Silicon с ускорением MPS (GitHub Actions, `macos-latest`).** Чистая установка, тесты и генерация через MCP с системным `PATH`.
 
 Автоматическая проверка [GitHub Actions](https://github.com/vocheat/scrawler-mcp/actions/workflows/ci.yml) после каждого изменения в `tools/scrawler/` выполняет чистую установку, тесты и пробную генерацию через MCP на `windows-latest`, `ubuntu-latest` и `macos-latest`; статус виден по значку в начале файла.

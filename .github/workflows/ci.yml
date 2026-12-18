@@ -37,6 +37,8 @@ jobs:
         with:
           node-version: lts/*
       - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false  # no lockfile here to key the cache on
       - name: Locate the installed interpreters
         id: python
         run: |
