@@ -31,6 +31,7 @@ class StageFailure(RuntimeError):
 
     def __init__(self, message, code):
         super().__init__(message)
+        self.returncode = code
         self.code = code if code > 0 else 1  # a negative code is a signal on POSIX
 
 
@@ -159,6 +160,16 @@ def stage(command, environment, failure):
         raise StageFailure(f"{failure} ({code}).", code)
 
 
+def after_accelerator_crash(failure: StageFailure, environment: dict) -> bool:
+    """Whether the handwriting process was killed by a signal where the Metal accelerator is the likely cause.
+
+    On Apple Silicon the Metal accelerator aborts the process in some virtual machines, for example
+    on a hosted macOS runner. A device chosen by the user is respected; the automatic choice is
+    replaced by the CPU once.
+    """
+    return failure.returncode < 0 and "SCRAWLER_DEVICE" not in environment and sys.platform == "darwin"
+
+
 def parse_arguments(argv):
     """The command line; the margin must be within 5 to 15 mm."""
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -190,7 +201,16 @@ def main(argv=None) -> int:
         python, uv = model_python(), uv_path()
         sample, transcription, temporary = select_reference(args.reference, args.reference_text)
         environment = child_environment()
-        stage(ink_command(python, sources, sample, transcription), environment, "Handwriting generation failed")
+        ink = ink_command(python, sources, sample, transcription)
+        try:
+            stage(ink, environment, "Handwriting generation failed")
+        except StageFailure as error:
+            if not after_accelerator_crash(error, environment):
+                raise
+            print("The handwriting process was stopped by a signal. One more attempt on the CPU: SCRAWLER_DEVICE=cpu",
+                  file=sys.stderr)
+            environment["SCRAWLER_DEVICE"] = "cpu"
+            stage(ink, environment, "Handwriting generation failed")
         stage(export_command(uv, sources, args.seed, args.margin_mm, args.check_seeds, args.check_only),
               environment, "Layout or export failed")
         return 0

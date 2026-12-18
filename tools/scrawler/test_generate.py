@@ -228,6 +228,42 @@ class GenerationTests(unittest.TestCase):
             self.assertEqual((code, len(commands)), (3, number + 1))
             self.assertEqual(stderr.getvalue(), f"ERROR: {message}\n")
 
+    def test_a_handwriting_process_killed_by_a_signal_gets_one_more_attempt_on_the_cpu(self):
+        def attempts(codes):
+            """main() with children that exit with the given codes -> (exit code, stderr, [(command, environment)])."""
+            calls, codes = [], iter(codes)
+
+            def run(command, env=None, **options):
+                calls.append((command, dict(env)))  # a copy: the retry changes the environment object
+                return subprocess.CompletedProcess(command, next(codes, 0))
+
+            stack, _, stderr = self.quiet()
+            with stack, patch.object(subprocess, "run", run):
+                code = generate.main(["--input", str(self.work), *self.pair])
+            return code, stderr.getvalue(), calls
+
+        with patch.object(sys, "platform", "darwin"):  # Apple Silicon, where the Metal accelerator aborts
+            code, stderr, calls = attempts([-6, 0, 0])
+            self.assertEqual((code, len(calls)), (0, 3))  # the first attempt, the attempt on the CPU, the export
+            self.assertNotIn("SCRAWLER_DEVICE", calls[0][1])
+            self.assertEqual([call[1]["SCRAWLER_DEVICE"] for call in calls[1:]], ["cpu", "cpu"])
+            self.assertEqual(calls[0][0], calls[1][0])
+            self.assertIn("The handwriting process was stopped by a signal. One more attempt on the CPU: "
+                          "SCRAWLER_DEVICE=cpu", stderr)
+
+            with patch.dict(os.environ, {"SCRAWLER_DEVICE": "mps"}):  # the device chosen by the user is respected
+                code, stderr, calls = attempts([-6])
+            self.assertEqual((code, len(calls)), (1, 1))
+            self.assertEqual(stderr, "ERROR: Handwriting generation failed (-6).\n")
+
+            code, stderr, calls = attempts([0, -6])
+            self.assertEqual((code, len(calls)), (1, 2))  # the export is not started again
+            self.assertEqual(stderr, "ERROR: Layout or export failed (-6).\n")
+
+        code, stderr, calls = attempts([-6])
+        self.assertEqual((code, len(calls)), (1, 1))  # elsewhere a signal is an ordinary failure
+        self.assertEqual(stderr, "ERROR: Handwriting generation failed (-6).\n")
+
     def test_interrupt_and_a_malformed_command_line(self):
         def interrupted(command, env=None, **options):
             raise KeyboardInterrupt
