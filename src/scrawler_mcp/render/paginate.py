@@ -1,6 +1,6 @@
 """Choose A4 page breaks from measured handwriting and figure geometry."""
 
-from layout import (
+from scrawler_mcp.render.layout import (
     BASE_SCALE, MIN_DENSITY, MIN_SIZE_FACTOR, PAGE_H, FitError, PageLayout, layout, validate_margin,
 )
 

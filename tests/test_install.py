@@ -14,8 +14,8 @@ from unittest.mock import patch
 if os.name == "nt":
     import _winapi
 
-import install
-import runtime
+from scrawler_mcp import install
+from scrawler_mcp import runtime
 
 MCP_VENV = "tools/scrawler/mcp/.venv"
 INSTALLING = {"clone", "venv", "pip", "--site", "ci"}  # command words that install something
@@ -66,7 +66,7 @@ class Machine:
         self.options.append(options)
         if command[0] in self.refused:
             raise ValueError("batch files are not started with arguments")
-        if self.failing & set(command):
+        if self.failing & set(command) or ("[mcp]" in self.failing and command[-1].endswith("[mcp]")):
             return subprocess.CompletedProcess(command, 1, "", "")
         stdout, code = "", 0
         if "rev-parse" in command:
@@ -391,9 +391,9 @@ class SimulatedInstallationTest(TemporaryFolder):
         self.assertEqual((code, err), (0, ""))
         self.assertFalse(any((INSTALLING - {"pip"}) & set(command) for command in machine.commands))
         uv = machine.programs["uv"]
-        python, server = runtime.environment_python(machine.root / MCP_VENV), machine.root / "tools/scrawler/mcp_server.py"
+        python = runtime.environment_python(machine.root / MCP_VENV)
         self.assertEqual(self.ran(machine, "pip", "install"),
-                         [[uv, "pip", "install", "--python", str(python), "--requirements", str(server)]])
+                         [[uv, "pip", "install", "--python", str(python), "--editable", f"{machine.root}[mcp]"]])
         self.assertEqual(self.ran(machine, "python", "-c"), [[uv, *runtime.EXPORT, "python", "-c", install.CHECK_EXPORT]])
         record = machine.root / ".scrawler-install.json"
         tools = {"uv": machine.programs["uv"], "node": machine.programs["node"]}
@@ -413,7 +413,7 @@ class SimulatedInstallationTest(TemporaryFolder):
         root, programs = machine.root, machine.programs
         model_venv, mcp_venv = root / "model/.venv", root / MCP_VENV
         model_python, mcp_python = runtime.environment_python(model_venv), runtime.environment_python(mcp_venv)
-        mathjax, server = root / "model/tools/mathjax", root / "tools/scrawler/mcp_server.py"
+        mathjax = root / "model/tools/mathjax"
         clone, checkout = self.ran(machine, "clone")[0], self.ran(machine, "checkout")[0]
         staging = Path(clone[-1])
         self.assertEqual(staging.parent, root)
@@ -426,7 +426,7 @@ class SimulatedInstallationTest(TemporaryFolder):
                                                     for venv in (model_venv, mcp_venv)])
         self.assertEqual(self.ran(machine, "--torch-backend"),
                          [[programs["uv"], "pip", "install", "--python", str(model_python), "--torch-backend", "cpu",
-                           "-r", str(root / "model/requirements.txt")]])
+                           "-r", str(root / "model/requirements.txt"), "--editable", str(root)]])
         download, = self.ran(machine, "--site")
         self.assertEqual(download, [str(model_python), "-B", "-X", "utf8", str(root / "model/download_weights.py"), "--site"])
         environments = [options.get("env") for options in machine.options]
@@ -435,8 +435,8 @@ class SimulatedInstallationTest(TemporaryFolder):
         self.assertEqual(environments[machine.commands.index(download)], {**os.environ, install.XET: "1"})
         self.assertEqual(sum(install.CHECK_WEIGHTS in command for command in machine.commands), 2)  # before and after
         self.assertEqual(self.ran(machine, "--prefix"), [[programs["npm"], "--prefix", str(mathjax), "ci"]])
-        self.assertEqual(self.ran(machine, "--requirements"),
-                         [[programs["uv"], "pip", "install", "--python", str(mcp_python), "--requirements", str(server)]])
+        self.assertEqual(self.ran(machine, f"{root}[mcp]"),
+                         [[programs["uv"], "pip", "install", "--python", str(mcp_python), "--editable", f"{machine.root}[mcp]"]])
         mathjax_file = str(mathjax / "node_modules/mathjax-full/js/mathjax.js")
         checks = self.ran(machine, "-e")
         self.assertEqual(checks, 2 * [[programs["node"], "-e", install.CHECK_MATHJAX, mathjax_file]])
@@ -515,9 +515,9 @@ class SimulatedInstallationTest(TemporaryFolder):
              ("--torch-backend",), lambda m: "Could not install Scrawler-open Python dependencies (exit 1)."),
             ("MathJax installation fails", ("--json",), {}, lambda m: complete(m, ("mathjax",)), ("ci",),
              lambda m: "Could not install MathJax (exit 1)."),
-            ("MCP dependencies fail", ("--json",), {}, complete, ("--requirements",),
+            ("MCP dependencies fail", ("--json",), {}, complete, ("[mcp]",),
              lambda m: "Could not install MCP server dependencies (exit 1)."),
-            ("export probe fails", ("--json",), {}, complete, ("pymupdf",),
+            ("export probe fails", ("--json",), {}, complete, (install.CHECK_EXPORT,),
              lambda m: "Could not prepare PDF export dependencies (exit 1)."),
         ]
         downloading = f"Downloading noncommercial Scrawler-open weights. Terms: {install.WEIGHTS_URL}"

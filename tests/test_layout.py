@@ -1,7 +1,7 @@
 import unittest
 
-from layout import DIAGRAM_CLEARANCE, FitError, PageLayout
-from source import Block, Figure, Part, Row
+from scrawler_mcp.render.layout import DIAGRAM_CLEARANCE, FitError, PageLayout
+from scrawler_mcp.source import Block, Figure, Part, Row
 
 
 class FigureLayoutTests(unittest.TestCase):

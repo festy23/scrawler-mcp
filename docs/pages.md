@@ -72,7 +72,7 @@ $I=\frac{1}{2}.$
 Создайте папку `generations/` и выполните команду с путём к своему PDF.
 
 ```sh
-uv run --no-project --python 3.12 --with pymupdf --with pillow python tools/scrawler/pdf_pipeline.py --input notes.pdf --prepare-only
+uv run --no-project --python 3.12 --with-editable ".[export]" python tools/scrawler/pdf_pipeline.py --input notes.pdf --prepare-only
 ```
 
 Код выхода `3` означает, что требуется сверка. Проверьте вырезки и заполните `work/pdf-review.json`.

@@ -7,10 +7,11 @@ import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "tools/scrawler"
 # install.py writes here the absolute locations of the programs started at run time.
 INSTALL_RECORD = ROOT / ".scrawler-install.json"
 # uv command that runs layout and export with pymupdf and pillow.
-EXPORT = ["run", "--quiet", "--no-project", "--python", "3.12", "--with", "pymupdf", "--with", "pillow"]
+EXPORT = ["run", "--quiet", "--no-project", "--python", "3.12", "--with-editable", f"{ROOT}[export]"]
 
 
 def utf8_streams() -> None:

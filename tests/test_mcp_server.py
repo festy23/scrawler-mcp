@@ -24,8 +24,8 @@ from mcp.client.stdio import stdio_client
 from mcp.types import ImageContent
 from PIL import Image
 
-import mcp_server
-import runtime
+from scrawler_mcp import mcp_server
+from scrawler_mcp import runtime
 
 
 PAGE = """// @page id=01 format=A4
@@ -139,7 +139,7 @@ import sys
 
 sys.path.insert(0, sys.argv[1])
 from PIL import Image
-import mcp_server as server
+from scrawler_mcp import mcp_server as server
 
 server.ROOT = Path(sys.argv[2]).resolve()
 server.generator_path = lambda: [sys.executable, '-X', 'utf8', 'generate.py']
@@ -218,7 +218,7 @@ class StdioTest(unittest.IsolatedAsyncioTestCase):
             (model / "ref_hwr200.json").write_text('{"text": "Пробная строка"}', encoding="utf-8")
             params = StdioServerParameters(
                 command=sys.executable,
-                args=["-c", STDIO_FIXTURE, str(Path(__file__).resolve().parent), temporary],
+                args=["-c", STDIO_FIXTURE, str(runtime.ROOT / "src"), temporary],
             )
             async with stdio_client(params) as (read, write):
                 async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=30)) as client:

@@ -78,7 +78,7 @@ def main():
     disable_mkldnn_if_requested()
     sys.argv[1:] = ink_args
 
-    from ink import main as generate_ink
+    from scrawler_mcp.render.ink import main as generate_ink
 
     generate_ink()
 

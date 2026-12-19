@@ -8,9 +8,9 @@ import sys
 
 import numpy as np
 
-from source import parse_sources, requests, resolve_sources
+from scrawler_mcp.runtime import ROOT
+from scrawler_mcp.source import parse_sources, requests, resolve_sources
 
-ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "model"))
 
 from scrawler import formula
@@ -20,7 +20,7 @@ from scrawler.style_encoder import load_style_net, style_vector
 from scrawler.text_model import TextModel
 from write_pages import x_height
 
-from legibility import CLEAR, FAR, Guard, cells_of, clearance, oval, partition
+from scrawler_mcp.render.legibility import CLEAR, FAR, Guard, cells_of, clearance, oval, partition
 
 # Explicit pen trajectories for signs that are easy to confuse in a small index.
 SIGNS = {

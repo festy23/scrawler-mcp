@@ -12,8 +12,8 @@ from xml.sax.saxutils import quoteattr
 import pymupdf as fitz
 from PIL import Image, ImageDraw, ImageFont
 
-from layout import FitError, PAGE_H, PAGE_W, PT_PER_MM, layout
-from source import parse_sources, resolve_sources
+from scrawler_mcp.render.layout import FitError, PAGE_H, PAGE_W, PT_PER_MM, layout
+from scrawler_mcp.source import parse_sources, resolve_sources
 
 
 def svg(page):

@@ -12,7 +12,7 @@ from unittest.mock import patch
 @unittest.skipUnless(find_spec("pymupdf") and find_spec("PIL"), "requires PDF export dependencies")
 class ExportTests(unittest.TestCase):
     def test_check_only_writes_report_and_finishes_without_rendering(self):
-        from export import main
+        from scrawler_mcp.render.export import main
 
         with TemporaryDirectory() as directory:
             job = Path(directory)
@@ -36,9 +36,9 @@ class ExportTests(unittest.TestCase):
             self.assertFalse((work / "render-42").exists())
 
     def test_verify_exports_accepts_a_figure_shorter_than_one_pixel(self):
-        from export import draw, verify_exports
-        from layout import layout
-        from source import Block, Figure
+        from scrawler_mcp.render.export import draw, verify_exports
+        from scrawler_mcp.render.layout import layout
+        from scrawler_mcp.source import Block, Figure
 
         figure = Figure("F1", "B1", after="block_start", side="full", width_pct=100, height_mm=0.01)
         block = Block("block", id="B1", role="figure", figure=figure)

@@ -9,7 +9,7 @@ import re
 from string import ascii_letters, digits
 import unicodedata
 
-from source import parse_row
+from scrawler_mcp.source import parse_row
 
 
 REVIEW_NAME = "pdf-review.json"
@@ -154,7 +154,7 @@ def _reference(extracted):
 def _crop(work, page, item):
     if not page.get("crop"):
         return None
-    from pdf_extract import save_review_crop
+    from scrawler_mcp.pdf.extract import save_review_crop
 
     return save_review_crop(work, page, item, item["id"])
 

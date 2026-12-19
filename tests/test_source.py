@@ -2,8 +2,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from pdf_markup import Section, markup
-from source import Figure, _parse_marked, parse_file
+from scrawler_mcp.pdf.markup import Section, markup
+from scrawler_mcp.source import Figure, _parse_marked, parse_file
 
 
 PAGE = "// @page id=01 format=A4\n"

@@ -3,8 +3,8 @@ from unittest.mock import patch
 
 import numpy as np
 
-from ink import FALLBACK_LETTERS, descender_shape, logarithm_quality, misread
-from legibility import (BAR_GAP, LETTER_CAP, LETTER_GAP, SLASH_GAP, TOUCH_GAP, WORD_GAP, Cell, cells_of,
+from scrawler_mcp.render.ink import FALLBACK_LETTERS, descender_shape, logarithm_quality, misread
+from scrawler_mcp.render.legibility import (BAR_GAP, LETTER_CAP, LETTER_GAP, SLASH_GAP, TOUCH_GAP, WORD_GAP, Cell, cells_of,
                         clearance, clusters, Guard, partition, required)
 
 
@@ -221,7 +221,7 @@ class GuardTests(unittest.TestCase):
         writer.drawn = 0
         guard = Guard(None, writer, None)
         variants = [dict(strokes=[[POINT(0, 0), POINT(1, 1)]])] * 4
-        with patch("legibility.score", side_effect=list(results)):
+        with patch("scrawler_mcp.render.legibility.score", side_effect=list(results)):
             index = guard.pick(variants, cls, 0.7, force)
         return index, guard.events, len(variants), writer.drawn
 
@@ -243,7 +243,7 @@ class GuardTests(unittest.TestCase):
 
     def test_an_unscored_class_is_drawn_as_before_and_named_once(self):
         guard = Guard(None, self.Writer(), None)
-        with patch("legibility.score", return_value=(0, None)):
+        with patch("scrawler_mcp.render.legibility.score", return_value=(0, None)):
             index = guard.pick([dict(strokes=[[POINT(0, 0), POINT(1, 1)]])], "∑", 0.7, False)
         self.assertEqual((index, guard.events, guard.unscored), (0, [], {"∑"}))
 

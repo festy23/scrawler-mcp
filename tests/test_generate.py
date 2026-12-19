@@ -18,9 +18,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-import generate
-import ink_worker
-import runtime
+from scrawler_mcp import generate
+from scrawler_mcp.render import ink_worker
+from scrawler_mcp import runtime
 
 RUN = subprocess.run  # the real launcher of children, kept while subprocess.run is replaced
 PAGE = "// @page id=01 format=A4\n// @block id=B01 role=setup task=1\n1\n// @endblock\n"
@@ -29,7 +29,7 @@ PAGE = "// @page id=01 format=A4\n// @block id=B01 role=setup task=1\n1\n// @end
 ORPHAN_WORKER = r"""
 import os, sys, time
 sys.path.insert(0, sys.argv[1])
-import ink_worker
+from scrawler_mcp.render import ink_worker
 exit_now = os._exit
 def report(code):
     with open(sys.argv[2], "w") as target:
@@ -130,8 +130,9 @@ class GenerationTests(unittest.TestCase):
         code, stderr, calls = self.generate("--input", str(self.work), *self.pair)
         self.assertEqual((code, stderr), (0, ""))
         ink, export = calls[0][0], calls[1][0]
-        self.assertEqual(ink[4:-4], [str(self.work)])
-        self.assertEqual(export[11:], [str(self.work), "--seed", "42", "--margin-mm", "6", "--check-seeds", "0"])
+        self.assertEqual(ink[ink.index("--launcher-pid") + 2:-4], [str(self.work)])
+        self.assertEqual(export[export.index("scrawler_mcp.render.export") + 1:],
+                         [str(self.work), "--seed", "42", "--margin-mm", "6", "--check-seeds", "0"])
         self.assertEqual(dict(os.environ), before)  # only the children get the changed environment
 
     def test_a_folder_with_another_name_is_rejected(self):
@@ -149,8 +150,10 @@ class GenerationTests(unittest.TestCase):
     def test_explicit_files_of_one_work_folder_keep_their_order(self):
         code, _, calls = self.generate("--input", str(self.second), str(self.first), *self.pair)
         self.assertEqual(code, 0)
-        self.assertEqual(calls[0][0][4:-4], [str(self.second), str(self.first)])
-        self.assertEqual(calls[1][0][11:-6], [str(self.second), str(self.first)])
+        ink, export = calls[0][0], calls[1][0]
+        expected = [str(self.second), str(self.first)]
+        self.assertEqual(ink[ink.index("--launcher-pid") + 2:ink.index("--ref")], expected)
+        self.assertEqual(export[export.index("scrawler_mcp.render.export") + 1:export.index("--seed")], expected)
 
     def test_files_from_different_work_folders_are_rejected(self):
         other = self.page(self.root / "generations" / "other" / "work", "page_01.txt")
@@ -204,10 +207,10 @@ class GenerationTests(unittest.TestCase):
                                            "--seed", "7", "--margin-mm", "7.5", "--check-seeds", "3")
         self.assertEqual(code, 0)
         ink, export = calls[0][0], calls[1][0]
-        self.assertEqual(ink, [str(self.python), str(generate.TOOLS / "ink_worker.py"), "--launcher-pid",
+        self.assertEqual(ink, [str(self.python), "-m", "scrawler_mcp.render.ink_worker", "--launcher-pid",
                                str(os.getpid()), str(self.second), str(self.first),
                                "--ref", str(self.sample), "--ref-text", str(self.transcription)])
-        self.assertEqual(export, [str(self.uv), *runtime.EXPORT, str(generate.TOOLS / "export.py"), str(self.second),
+        self.assertEqual(export, [str(self.uv), *runtime.EXPORT, "python", "-m", "scrawler_mcp.render.export", str(self.second),
                                   str(self.first), "--seed", "7", "--margin-mm", "7.5", "--check-seeds", "3"])
         self.assertIs(calls[0][1], calls[1][1])
         folders = os.pathsep.join([str(self.uv.parent), str(self.node.parent)]) + os.pathsep
@@ -427,7 +430,7 @@ class LauncherMonitorTests(unittest.TestCase):
     def test_an_orphaned_posix_worker_process_exits_with_130(self):
         with TemporaryDirectory() as directory:
             report = Path(directory) / "exit-code"
-            tools = Path(ink_worker.__file__).resolve().parent
+            tools = runtime.ROOT / "src"
             started = RUN([sys.executable, "-X", "utf8", "-B", "-c", ORPHAN_LAUNCHER, ORPHAN_WORKER,
                            str(tools), str(report)], capture_output=True, text=True, timeout=60)
             self.assertEqual(started.returncode, 0, started.stderr)

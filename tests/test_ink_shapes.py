@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from ink import (HandFormula, fit_integral, fit_neural_bar, fit_neural_sign, fit_radical, formula,
+from scrawler_mcp.render.ink import (HandFormula, fit_integral, fit_neural_bar, fit_neural_sign, fit_radical, formula,
                  logarithm_glyphs, logarithm_shape, neural_shape)
 
 
@@ -33,7 +33,7 @@ class InkShapeTests(unittest.TestCase):
         writer.screened_letters = {"q": []}  # nothing screened: the letter goes to the glyph model
         with (patch.object(formula.FormulaWriter, "_own_marks", side_effect=lambda glyphs, _: (glyphs, [])),
               patch.object(writer, "_neural_sign", return_value=neural_shape("–", [DASH_PATH])),
-              patch("ink.fit_neural_sign", wraps=fit_neural_sign) as fit):
+              patch("scrawler_mcp.render.ink.fit_neural_sign", wraps=fit_neural_sign) as fit):
             ordinary, marks = writer._own_marks(glyphs, np.random.default_rng(42))
         replaced = {start + offset for start, word in groups for offset in range(len(word))}
         self.assertEqual([call.args[1] for call in fit.call_args_list],

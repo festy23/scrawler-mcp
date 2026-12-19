@@ -11,14 +11,14 @@
 
 ## Что сверять при изменениях
 
-- [install.py](../tools/scrawler/install.py) готовит окружения. [generate.py](../tools/scrawler/generate.py) запускает CLI.
-  [source.py](../tools/scrawler/source.py) разбирает разметку. [mcp_server.py](../tools/scrawler/mcp_server.py) описывает контракт MCP.
+- [install.py](../src/scrawler_mcp/install.py) готовит окружения. [generate.py](../src/scrawler_mcp/generate.py) запускает CLI.
+  [source.py](../src/scrawler_mcp/source.py) разбирает разметку. [mcp_server.py](../src/scrawler_mcp/mcp_server.py) описывает контракт MCP.
 - При изменении инструмента сверь имена, типы, значения по умолчанию, исключения и примеры JSON в его навыке.
   Общие руководства храни в `docs/`. В корне оставь README.md и AGENTS.md. Для каждого навыка используй `.agents/skills/<name>/SKILL.md`.
 - Запусти затронутые тесты по [командам CI](../.github/workflows/ci.yml). Для проверки MCP без весов используй
-  `tools/scrawler/mcp/.venv/bin/python -B -m unittest discover -s tools/scrawler -p test_mcp_server.py`.
+  `tools/scrawler/mcp/.venv/bin/python -B -m unittest discover -s tests -p test_mcp_server.py`.
   В Windows замени `bin/python` на `Scripts/python.exe`. В этих тестах генератор подменён.
-  [mcp_smoke.py](../tools/scrawler/mcp_smoke.py) использует настоящую модель и создаёт задания даже с `--check-only`.
+  [mcp_smoke.py](../src/scrawler_mcp/mcp_smoke.py) использует настоящую модель и создаёт задания даже с `--check-only`.
 - Проверь `git diff --cached --check` и состав коммита. Укажи, что запускалось с моделью, а что проверялось без неё.
 
 ## Строгие проверки Python

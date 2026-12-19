@@ -1,8 +1,8 @@
 import unittest
 
-from layout import FitError, layout
-from paginate import paginate
-from source import Block, Figure, Part, Row
+from scrawler_mcp.render.layout import FitError, layout
+from scrawler_mcp.render.paginate import paginate
+from scrawler_mcp.source import Block, Figure, Part, Row
 
 
 class PaginationTests(unittest.TestCase):

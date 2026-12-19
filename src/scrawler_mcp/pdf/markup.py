@@ -5,8 +5,8 @@ import json
 import re
 import textwrap
 
-from layout import PAGE_W
-from source import TAG, UNAMBIGUOUS_TASK_NUMBER, is_legacy_marker
+from scrawler_mcp.render.layout import PAGE_W
+from scrawler_mcp.source import TAG, UNAMBIGUOUS_TASK_NUMBER, is_legacy_marker
 
 PARAGRAPH_CHARS = 380
 CAPTION = re.compile(r"^(?:рис(?:унок)?\.?|fig(?:ure)?\.?|схема|график)\s+\d", re.IGNORECASE)
