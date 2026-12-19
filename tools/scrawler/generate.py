@@ -167,7 +167,7 @@ def after_accelerator_crash(failure: StageFailure, environment: dict) -> bool:
     on a hosted macOS runner. A device chosen by the user is respected; the automatic choice is
     replaced by the CPU once.
     """
-    return failure.returncode < 0 and "SCRAWLER_DEVICE" not in environment and sys.platform == "darwin"
+    return failure.returncode < 0 and not environment.get("SCRAWLER_DEVICE") and sys.platform == "darwin"
 
 
 def parse_arguments(argv):

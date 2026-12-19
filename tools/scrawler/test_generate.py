@@ -57,6 +57,11 @@ class GenerationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.replace(generate, "ROOT", self.root)
+        settings = patch.dict(os.environ)  # the device switches of the machine running the tests do not interfere
+        settings.start()
+        self.addCleanup(settings.stop)
+        for name in ("SCRAWLER_DEVICE", "SCRAWLER_DISABLE_MKLDNN"):
+            os.environ.pop(name, None)
         self.job = self.root / "generations" / "задача"  # non-ASCII on purpose
         self.work = self.job / "work"
         self.first, self.second = self.page(self.work, "page_01.txt"), self.page(self.work, "page_02.txt")
@@ -256,6 +261,10 @@ class GenerationTests(unittest.TestCase):
                 code, stderr, calls = attempts([-6])
             self.assertEqual((code, len(calls)), (1, 1))
             self.assertEqual(stderr, "ERROR: Handwriting generation failed (-6).\n")
+
+            with patch.dict(os.environ, {"SCRAWLER_DEVICE": ""}):  # an empty variable leaves the choice automatic
+                code, _, calls = attempts([-6, 0, 0])
+            self.assertEqual((code, len(calls)), (0, 3))
 
             code, stderr, calls = attempts([0, -6])
             self.assertEqual((code, len(calls)), (1, 2))  # the export is not started again
