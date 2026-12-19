@@ -20,3 +20,32 @@
   В Windows замени `bin/python` на `Scripts/python.exe`. В этих тестах генератор подменён.
   [mcp_smoke.py](../tools/scrawler/mcp_smoke.py) использует настоящую модель и создаёт задания даже с `--check-only`.
 - Проверь `git diff --cached --check` и состав коммита. Укажи, что запускалось с моделью, а что проверялось без неё.
+
+## Строгие проверки Python
+
+[Python quality](../.github/workflows/quality.yml) запускает три независимые проверки для каждого PR и после push в `main`.
+Ошибки в любом файле проекта, включая тесты, приводят к сбою соответствующей проверки.
+
+В корне репозитория запусти Ruff с настройками из [ruff.toml](../ruff.toml).
+
+```sh
+uvx ruff@0.17.8 check --ignore-noqa .
+uvx ruff@0.17.8 format --check .
+```
+
+Ruff включает `ALL` и правила из preview. Оставлены D211 и D212 для оформления docstring.
+С ними несовместимы D203 и D213. Расстановкой завершающих запятых управляет форматтер, поэтому COM812 отключено.
+
+Для [ty](../ty.toml) нужны исходники Scrawler-open в `model/` и библиотеки проекта.
+В чистом клоне подготовь их следующими командами. Если установщик уже скачал `model/`, пропусти первые две команды.
+
+```sh
+git clone --no-checkout https://github.com/Levos06/Scrawler-open.git model
+git -C model checkout --detach ed97ff135c8aee81236265cba5a3ec783ee60fab
+uv venv --python 3.12
+uv pip install --torch-backend cpu -r model/requirements.txt -r tools/scrawler/mcp_server.py pymupdf
+uvx ty@1.5.0 check --python .venv .
+```
+
+ty считает все нарушения ошибками и проверяет платформенные ветки кода, включая скрипты с метаданными PEP 723.
+Для статического анализа веса модели не нужны.
