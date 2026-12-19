@@ -1,49 +1,58 @@
-"""Local PDF → checked transcription → marked TXT per A4 sheet → Scrawler."""
+"""Convert a reviewed PDF into marked A4 pages and handwriting.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 import argparse
-from contextlib import contextmanager
-from datetime import datetime
-from hashlib import file_digest
-from itertools import count
 import json
 import os
-from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from hashlib import file_digest
+from itertools import count
+from pathlib import Path
 
 from pydantic import ValidationError
 
-from scrawler_mcp import runtime
+from scrawler_mcp import process, runtime
+from scrawler_mcp.domain.layout import PaginationPlan
+from scrawler_mcp.pdf.content import prepare_content
+from scrawler_mcp.pdf.extract import Record, extract_pdf
 from scrawler_mcp.pdf.job import PdfJob, PdfOptions, PdfReference, PdfRun
+from scrawler_mcp.pdf.markup import Section, build_flow, markup
 from scrawler_mcp.render.cache import load_cache
 from scrawler_mcp.render.paginate import paginate
-from scrawler_mcp.pdf.content import prepare_content
-from scrawler_mcp.pdf.extract import extract_pdf
-from scrawler_mcp.pdf.markup import build_flow, markup
 from scrawler_mcp.source import parse_marked_page, parse_sources
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 ROOT = runtime.ROOT
 MODEL = ROOT / "model"
 PYTHON = runtime.environment_python(MODEL / ".venv")
 
 
-def _read(path):
+def _read(path: Path) -> Record:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def _write(path, content):
+def _write(path: Path, content: str) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(content, encoding="utf-8")
     temporary.replace(path)
 
 
-def _json(path, value):
+def _json(path: Path, value: object) -> None:
     _write(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
 
 
-def _digest(path):
+def _digest(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
 
@@ -53,7 +62,11 @@ def _new_job(pdf: Path) -> Path:
         re.sub(r"[^\w-]+", "_", pdf.stem, flags=re.UNICODE).strip("_")[:65]
         or "document"
     )
-    base = ROOT / "generations" / f"{datetime.now():%Y-%m-%d}_pdf_{name}"
+    base = (
+        ROOT
+        / "generations"
+        / f"{datetime.now(UTC).astimezone():%Y-%m-%d}_pdf_{name}"
+    )
     suffixes = count(2)
     job = base
     while True:
@@ -67,33 +80,40 @@ def _new_job(pdf: Path) -> Path:
         return work
 
 
+def _acquire_lock(fd: int) -> None:
+    if sys.platform == "win32":
+        if not (hasattr(msvcrt, "locking") and hasattr(msvcrt, "LK_NBLCK")):
+            msg = "This Windows runtime lacks file locking support"
+            raise RuntimeError(msg)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        if not (
+            hasattr(fcntl, "flock")
+            and hasattr(fcntl, "LOCK_EX")
+            and hasattr(fcntl, "LOCK_NB")
+        ):
+            msg = "This runtime lacks flock support"
+            raise RuntimeError(msg)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 @contextmanager
-def _lock(work):
-    # An OS-held lock also releases if the process is interrupted or terminated.
+def _lock(work: Path) -> Generator[None, None, None]:
+    # An OS-held lock also releases if the process is interrupted or
+    # terminated.
     with (work / ".pdf-job.lock").open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-
-            lock.seek(0)
-            try:
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError as error:
-                raise ValueError(
-                    f"Another conversion is using {work}."
-                ) from error
-        else:
-            import fcntl
-
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as error:
-                raise ValueError(
-                    f"Another conversion is using {work}."
-                ) from error
+        lock.seek(0)
+        try:
+            _acquire_lock(lock.fileno())
+        except OSError as error:
+            msg = f"Another conversion is using {work}."
+            raise ValueError(msg) from error
         yield
 
 
-def _snapshot_reference(work, args, job: PdfJob):
+def _snapshot_reference(
+    work: Path, args: argparse.Namespace, job: PdfJob
+) -> tuple[Path, Path]:
     directory = work / "pdf-reference"
     paths = (directory / "sample.npy", directory / "sample.txt")
     if not args.reference and all(path.is_file() for path in paths):
@@ -107,31 +127,43 @@ def _snapshot_reference(work, args, job: PdfJob):
             ROOT / "references/my_line.txt",
         )
     if not all(path.is_file() for path in original):
-        raise ValueError(
-            "Handwriting reference is missing. Supply both --reference and --reference-text."
+        msg = (
+            "Handwriting reference is missing. Supply both --reference and "
+            "--reference-text."
         )
-    for source, target in zip(original, paths):
+        raise ValueError(msg)
+    for source, target in zip(original, paths, strict=True):
         if source.resolve() != target.resolve():
             shutil.copyfile(source, target)
     job.reference = [
         PdfReference(original=str(source.resolve()), sha256=_digest(target))
-        for source, target in zip(original, paths)
+        for source, target in zip(original, paths, strict=True)
     ]
     return paths
 
 
-def _run(module, interpreter, arguments, cwd):
-    # Same child environment as generate.py: UTF-8 Python and the programs recorded by the installer.
+def _run(
+    module: str,
+    interpreter: Path | str,
+    arguments: Sequence[str | Path | int | float],
+    cwd: Path,
+) -> None:
+    # Same child environment as generate.py: UTF-8 Python and the
+    # programs recorded by the installer.
     environment = dict(os.environ, PYTHONUTF8="1", PATH=runtime.search_path())
-    subprocess.run(
+    completed = process.run(
         [str(interpreter), "-m", module, *map(str, arguments)],
         cwd=cwd,
-        check=True,
         env=environment,
     )
+    if completed.returncode:
+        msg = f"{module} exited with code {completed.returncode}."
+        raise RuntimeError(msg)
 
 
-def _publish_sources(work, page_specs, figures):
+def _publish_sources(
+    work: Path, page_specs: list[list[Section]], figures: list[Record]
+) -> list[Path]:
     texts = {
         f"page_{number:02}.txt": markup(number, sections, figures)
         for number, sections in enumerate(page_specs, 1)
@@ -149,7 +181,9 @@ def _publish_sources(work, page_specs, figures):
     if previous:
         history = work / "pdf-page-history"
         history.mkdir(exist_ok=True)
-        archive = history / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        archive = history / datetime.now(UTC).astimezone().strftime(
+            "%Y%m%d-%H%M%S-%f"
+        )
         archive.mkdir()
         for path in previous:
             path.replace(archive / path.name)
@@ -161,12 +195,16 @@ def _publish_sources(work, page_specs, figures):
     return files
 
 
-def _process(work, args, overrides: PdfOptions):
+def _open_job(
+    work: Path, args: argparse.Namespace, overrides: PdfOptions
+) -> PdfJob:
     output = work.parent / "output"
     if output.exists():
-        raise FileExistsError(
-            f"Output already exists at {output}. Start a new job to preserve it."
+        msg = (
+            f"Output already exists at {output}. Start a new job to "
+            "preserve it."
         )
+        raise FileExistsError(msg)
     manifest = work / "pdf-job.json"
     src = work / "source.pdf"
     if args.input:
@@ -177,9 +215,11 @@ def _process(work, args, overrides: PdfOptions):
     else:
         saved = _read(manifest)
         if saved["version"] != 1 or _digest(src) != saved["source_sha256"]:
-            raise ValueError(
-                "The PDF job format or the stored source.pdf changed. Start a new job."
+            msg = (
+                "The PDF job format or the stored source.pdf changed. Start "
+                "a new job."
             )
+            raise ValueError(msg)
         job = PdfJob.model_validate(saved)
     options = job.options.merge(overrides)
     job.options = options
@@ -188,6 +228,13 @@ def _process(work, args, overrides: PdfOptions):
     )
     _write(manifest, job.manifest_json())
 
+    return job
+
+
+def _content(work: Path, args: argparse.Namespace, job: PdfJob) -> Record:
+    options = job.options
+    src = work / "source.pdf"
+    manifest = work / "pdf-job.json"
     extract_path = work / "pdf-extracted.json"
     extract_options = {"ocr": options.ocr, "ocr_lang": options.ocr_lang}
     fresh = (
@@ -211,21 +258,70 @@ def _process(work, args, overrides: PdfOptions):
         review_file = applied_review
     content = prepare_content(extracted, work, review_file)
     _json(work / "pdf-content.json", content)
-    if content["review_required"]:
-        print(f"Review required: {work / 'pdf-review.json'}", flush=True)
-        return 3
-    if review_file and review_file.resolve() != applied_review.resolve():
+    if (
+        not content["review_required"]
+        and review_file
+        and review_file.resolve() != applied_review.resolve()
+    ):
         shutil.copyfile(review_file, applied_review)
+    return content
+
+
+def _process(
+    work: Path, args: argparse.Namespace, overrides: PdfOptions
+) -> int:
+    job = _open_job(work, args, overrides)
+    options = job.options
+    content = _content(work, args, job)
+    if content["review_required"]:
+        runtime.write_line(f"Review required: {work / 'pdf-review.json'}")
+        return 3
 
     reference, reference_text = _snapshot_reference(work, args, job)
-    _write(manifest, job.manifest_json())
+    _write(work / "pdf-job.json", job.manifest_json())
     margin = options.margin_mm
     sections, figures = build_flow(content["pages"], margin)
+    plan = _plan(work, sections, figures, (reference, reference_text), options)
+    sources = _publish_plan(work, sections, figures, plan, options)
+    seed = options.seed
+    checked = options.check_seeds
+    export_args: list[str | Path | int | float] = [
+        *sources,
+        "--seed",
+        seed,
+        "--margin-mm",
+        margin,
+        "--check-seeds",
+        checked,
+        "--size-factor",
+        plan.scale.size_factor,
+        "--density",
+        plan.scale.density,
+    ]
+    if args.prepare_only:
+        export_args.append("--check-only")
+    _run("scrawler_mcp.render.export", sys.executable, export_args, ROOT)
+    runtime.write_line(f"Per-page TXT: {work}")
+    if not args.prepare_only:
+        runtime.write_line(f"PDF: {work.parent / 'output/pages.pdf'}")
+    return 0
+
+
+def _plan(
+    work: Path,
+    sections: list[Section],
+    figures: list[Record],
+    pair: tuple[Path, Path],
+    options: PdfOptions,
+) -> PaginationPlan:
+    margin = options.margin_mm
+    reference, reference_text = pair
     draft = work / "pdf-flow.scrawler"
     text = markup(1, sections, figures)
     draft_page = parse_marked_page(text, draft)
     _write(draft, text)
-    # The worker exits together with this process and honours SCRAWLER_DISABLE_MKLDNN, as in generate.py.
+    # The worker exits together with this process and honours
+    # SCRAWLER_DISABLE_MKLDNN, as in generate.py.
     _run(
         "scrawler_mcp.render.ink_worker",
         PYTHON,
@@ -244,7 +340,7 @@ def _process(work, args, overrides: PdfOptions):
     cache = load_cache(work / "ink-cache.json")
     seed = options.seed
     checked = options.check_seeds
-    plan = paginate(
+    return paginate(
         draft_page.blocks,
         cache,
         seed,
@@ -253,14 +349,22 @@ def _process(work, args, overrides: PdfOptions):
         check_seeds=checked,
         min_size_factor=options.min_size_factor,
     )
+
+
+def _publish_plan(
+    work: Path,
+    sections: list[Section],
+    figures: list[Record],
+    plan: PaginationPlan,
+    options: PdfOptions,
+) -> list[Path]:
     pages = [page.blocks for page in plan.document.pages]
     by_id = {section.id: section for section in sections}
     page_specs = [[by_id[block.id] for block in page] for page in pages]
     sources = _publish_sources(work, page_specs, figures)
     if parse_sources(sources) != plan.document:
-        raise ValueError(
-            "Per-page TXT serialization changed the checked content."
-        )
+        msg = "Per-page TXT serialization changed the checked content."
+        raise ValueError(msg)
     page_numbers = {
         block.id: index
         for index, page in enumerate(pages, 1)
@@ -291,29 +395,33 @@ def _process(work, args, overrides: PdfOptions):
             ],
         },
     )
-    export_args = [
-        *sources,
-        "--seed",
-        seed,
-        "--margin-mm",
-        margin,
-        "--check-seeds",
-        checked,
-        "--size-factor",
-        plan.scale.size_factor,
-        "--density",
-        plan.scale.density,
-    ]
-    if args.prepare_only:
-        export_args.append("--check-only")
-    _run("scrawler_mcp.render.export", sys.executable, export_args, ROOT)
-    print(f"Per-page TXT: {work}", flush=True)
-    if not args.prepare_only:
-        print(f"PDF: {output / 'pages.pdf'}", flush=True)
-    return 0
+    return sources
 
 
-def main():
+def _work_folder(args: argparse.Namespace) -> Path:
+    if args.input:
+        if not args.input.is_file() or args.input.suffix.lower() != ".pdf":
+            msg = "Pass an existing .pdf file as --input."
+            raise ValueError(msg)
+        work = _new_job(args.input)
+    else:
+        work = Path(args.resume).resolve() / "work"
+        if not (work / "pdf-job.json").is_file():
+            msg = (
+                "--resume must name a job directory containing "
+                "work/pdf-job.json."
+            )
+            raise ValueError(msg)
+    return work
+
+
+def main() -> int:
+    """Start or resume PDF conversion.
+
+    Returns:
+        Zero on success, 3 for review or 1 on failure.
+
+    """
     cli = argparse.ArgumentParser(description=__doc__)
     start = cli.add_mutually_exclusive_group(required=True)
     start.add_argument("--input", type=Path)
@@ -345,27 +453,16 @@ def main():
         flag = str(error["loc"][0]).replace("_", "-")
         cli.error(f"--{flag}: {error['msg']}")
     try:
-        if args.input:
-            if not args.input.is_file() or args.input.suffix.lower() != ".pdf":
-                raise ValueError("Pass an existing .pdf file as --input.")
-            work = _new_job(args.input)
-        else:
-            work = args.resume.resolve() / "work"
-            if not (work / "pdf-job.json").is_file():
-                raise ValueError(
-                    "--resume must name a job directory containing work/pdf-job.json."
-                )
-        print(f"Job: {work.parent}", flush=True)
+        work = _work_folder(args)
+        runtime.write_line(f"Job: {work.parent}")
         with _lock(work):
             return _process(work, args, overrides)
     except (
         OSError,
         ValueError,
         RuntimeError,
-        subprocess.CalledProcessError,
     ) as error:
-        print(f"ERROR: {error}", file=sys.stderr)
-        return 1
+        return runtime.report(error)
 
 
 if __name__ == "__main__":

@@ -1,14 +1,18 @@
-"""Paths, installed programs and console output shared by the installer and the generation entry points."""
+"""Locate tools and configure console output for local commands.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 import json
 import os
-from pathlib import Path
 import shutil
 import sys
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools/scrawler"
-# install.py writes here the absolute locations of the programs started at run time.
+# install.py writes here the absolute locations of the programs started
+# at run time.
 INSTALL_RECORD = ROOT / ".scrawler-install.json"
 # uv command that runs layout and export with pymupdf and pillow.
 EXPORT = [
@@ -23,30 +27,48 @@ EXPORT = [
 
 
 def utf8_streams() -> None:
-    """Paths and messages with non-ASCII text survive any console code page."""
+    """Use UTF-8 for paths and messages on every console."""
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        if callable(reconfigure := getattr(stream, "reconfigure", None)):
+            reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def write_line(message: str, *, error: bool = False) -> None:
+    """Flush one progress line to stderr or one result to stdout."""
+    stream = sys.stderr if error else sys.stdout
+    stream.write(message + "\n")
+    stream.flush()
 
 
 def report(error: BaseException, code: int = 1) -> int:
-    """One line on stderr starting with ERROR:, without a traceback. -> the exit code."""
-    print(f"ERROR: {error}", file=sys.stderr)
+    """Write one diagnostic line to stderr.
+
+    Returns:
+        The requested exit status.
+
+    """
+    write_line(f"ERROR: {error}", error=True)
     return code
 
 
 def environment_python(environment: Path) -> Path:
-    """The interpreter of a virtual environment on this operating system."""
+    """Locate the interpreter for this platform.
+
+    Returns:
+        The Python path inside the environment.
+
+    """
     return environment / (
         "Scripts/python.exe" if os.name == "nt" else "bin/python"
     )
 
 
-def installed_tools(record: Path | None = None) -> dict:
-    """Programs located by install.py as {name: absolute path}. Empty without a record.
+def installed_tools(record: Path | None = None) -> dict[str, Path]:
+    """Read executable paths saved during installation.
 
-    A desktop MCP client may start the server without the shell PATH, so the
-    recorded locations are used before PATH.
+    Returns:
+        Recorded paths or an empty mapping for a missing record.
+
     """
     try:
         document = json.loads(
@@ -67,12 +89,22 @@ def installed_tools(record: Path | None = None) -> dict:
 
 
 def usable(path: Path) -> bool:
-    """Whether a recorded program can still be started."""
+    """Check that a recorded executable is still available.
+
+    Returns:
+        Whether the file can be started on this platform.
+
+    """
     return path.is_file() and (os.name == "nt" or os.access(path, os.X_OK))
 
 
 def tool_path(name: str, record: Path | None = None) -> str | None:
-    """Where a program is started: its recorded location when that still works, else PATH."""
+    """Look up a program in the installation record and PATH.
+
+    Returns:
+        The chosen executable or None.
+
+    """
     recorded = installed_tools(record).get(name)
     if recorded is not None and usable(recorded):
         return str(recorded)
@@ -80,10 +112,11 @@ def tool_path(name: str, record: Path | None = None) -> str | None:
 
 
 def search_path(record: Path | None = None) -> str:
-    """PATH for child processes, with the folders of the recorded programs first.
+    """Put directories of recorded tools first in PATH.
 
-    The model starts node by name; this keeps it reachable for a server that was
-    launched without the shell PATH.
+    Returns:
+        The search path for child processes.
+
     """
     folders = []
     for path in installed_tools(record).values():

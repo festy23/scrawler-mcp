@@ -1,21 +1,24 @@
-"""Unit tests for the cross-platform installer: no network, nothing outside a temporary folder."""
+"""Exercise the installer offline in a temporary checkout.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 import io
 import json
 import os
-from pathlib import Path
+import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
+from importlib import import_module
+from pathlib import Path
+from typing import override
 from unittest.mock import patch
 
-if os.name == "nt":
-    import _winapi
-
-from scrawler_mcp import install
-from scrawler_mcp import runtime
+from scrawler_mcp import install, process, runtime
+from tests.checks import equal, raises, require
 
 MCP_VENV = "tools/scrawler/mcp/.venv"
 INSTALLING = {
@@ -29,20 +32,29 @@ STEPS = INSTALLING | {"checkout"}
 TWO_WEIGHTS = "ckpt/a.pt\nckpt/b.pt\n"
 
 
-def make_link(target, link):
-    """A folder link: a symlink, or a junction where Windows does not allow symlinks."""
+def make_link(target: Path, link: Path) -> None:
+    """Create a symlink or a Windows junction.
+
+    Raises:
+        OSError: The link could not be created.
+
+    """
     try:
-        os.symlink(target, link, target_is_directory=True)
+        Path(link).symlink_to(target, target_is_directory=True)
     except OSError:
-        if os.name != "nt":
+        if sys.platform != "win32":
             raise
-        _winapi.CreateJunction(str(target), str(link))
+        windows = import_module("_winapi")
+        if not hasattr(windows, "CreateJunction"):
+            raise
+        windows.CreateJunction(str(target), str(link))
 
 
 class Machine:
-    """A fake computer for install.py: it answers the probes and records every command it would start."""
+    """Record installer commands on a simulated computer."""
 
-    def __init__(self, root):
+    def __init__(self, root: Path) -> None:
+        """Prepare a command log and default program responses."""
         self.root = root
         self.commands, self.options = [], []
         self.programs = {
@@ -59,11 +71,19 @@ class Machine:
             set(),
         )  # command words that exit 1, program paths that cannot start
 
-    def create(self, path):
+    @staticmethod
+    def create(path: Path) -> None:
+        """Create an empty file and its parent directories."""
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 
-    def checkout(self, *, model=True, environments=("model/.venv", MCP_VENV)):
+    def checkout(
+        self,
+        *,
+        model: bool = True,
+        environments: Sequence[str] = ("model/.venv", MCP_VENV),
+    ) -> None:
+        """Simulate a checkout and its installed environments."""
         self.create(self.root / "tools/scrawler/mcp_server.py")
         if model:
             self.create(self.root / "model/.git")
@@ -73,16 +93,31 @@ class Machine:
             self.installed.add(str(python))
         self.installed.add("mathjax")
 
-    def run(self, command, **options):
+    def run(
+        self, command: process.Command, **options: object
+    ) -> process.CompletedProcess:
+        """Record a command and simulate its effect.
+
+        Returns:
+            The simulated exit code and output.
+
+        Raises:
+            ValueError: The requested executable refuses arguments.
+
+        """
         command = [os.fspath(part) for part in command]
         self.commands.append(command)
         self.options.append(options)
         if command[0] in self.refused:
-            raise ValueError("batch files are not started with arguments")
+            msg = "batch files are not started with arguments"
+            raise ValueError(msg)
         if self.failing & set(command) or (
             "[mcp]" in self.failing and command[-1].endswith("[mcp]")
         ):
-            return subprocess.CompletedProcess(command, 1, "", "")
+            return process.CompletedProcess(command, 1, "", "")
+        return self._respond(command)
+
+    def _respond(self, command: list[str]) -> process.CompletedProcess:
         stdout, code = "", 0
         if "rev-parse" in command:
             stdout = self.commit + "\n"
@@ -102,27 +137,38 @@ class Machine:
             )
         elif "-e" in command:
             code = 0 if "mathjax" in self.installed else 1
-        return subprocess.CompletedProcess(command, code, stdout, "")
+        return process.CompletedProcess(command, code, stdout, "")
 
-    def probe(self, code, program):
+    def probe(self, code: str, program: str) -> tuple[str, int]:
+        """Simulate interpreter and dependency checks.
+
+        Returns:
+            Standard output and an exit status.
+
+        """
         if code == install.CHECK_WEIGHTS:
             return self.missing, 0
         if code == install.TORCH_BUILD:
-            build = dict(
-                torch_version="2.9.1+cpu",
-                cuda_available=False,
-                cuda_build=self.cuda_build,
-                mps_available=True,
-            )
+            build = {
+                "torch_version": "2.9.1+cpu",
+                "cuda_available": False,
+                "cuda_build": self.cuda_build,
+                "mps_available": True,
+            }
             return json.dumps(
                 build
             ) + "\n", 0 if program in self.installed else 1
-        if code in (install.MODEL_MODULES, install.CHECK_MCP):
+        if code in {install.MODEL_MODULES, install.CHECK_MCP}:
             return "", 0 if program in self.installed else 1
         return "", 0  # the environment check and the export check
 
-    def main(self, *options):
-        """-> (exit code, stdout, stderr) of install.py run on this machine."""
+    def main(self, *options: str) -> tuple[int, str, str]:
+        """Run the installer against the simulated file system.
+
+        Returns:
+            Exit status and the captured output streams.
+
+        """
         out, err = io.StringIO(), io.StringIO()
         record = self.root / ".scrawler-install.json"
         with (
@@ -138,16 +184,23 @@ class Machine:
 
 
 class TemporaryFolder(unittest.TestCase):
-    def setUp(self):
+    """Isolate each installation in a temporary directory."""
+
+    @override
+    def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
 
 
 class ArgumentsTest(TemporaryFolder):
-    def test_defaults_and_flags(self):
+    """Check installer options."""
+
+    @staticmethod
+    def test_defaults_and_flags() -> None:
+        """Check installer defaults and explicit flags."""
         args = install.parse_arguments([])
-        self.assertEqual(
+        equal(
             (args.torch_backend, args.check_only, args.json),
             ("auto", False, False),
         )
@@ -157,12 +210,13 @@ class ArgumentsTest(TemporaryFolder):
             "--check-only",
             "--json",
         ])
-        self.assertEqual(
+        equal(
             (args.torch_backend, args.check_only, args.json),
             ("cpu", True, True),
         )
 
-    def test_other_backends_and_unknown_options_are_rejected(self):
+    def test_other_backends_and_unknown_options_are_rejected(self) -> None:
+        """Reject unknown arguments and unsupported backends."""
         for argv in (
             ["--torch-backend", "cuda"],
             ["--backend", "cpu"],
@@ -172,23 +226,29 @@ class ArgumentsTest(TemporaryFolder):
                 err = io.StringIO()
                 with (
                     patch.object(sys, "stderr", err),
-                    self.assertRaises(SystemExit) as stopped,
+                    raises(SystemExit) as stopped,
                 ):
                     install.parse_arguments(argv)
-                self.assertEqual(stopped.exception.code, 2)
-                self.assertIn(
-                    "usage: install.py [-h] [--torch-backend {auto,cpu}] [--check-only] [--json]",
-                    err.getvalue(),
+                equal(stopped.exception.code, 2)
+                require(
+                    (
+                        "usage: install.py [-h] [--torch-backend "
+                        "{auto,cpu}] [--check-only] [--json]"
+                    )
+                    in err.getvalue()
                 )
-                self.assertIn("install.py: error:", err.getvalue())
+                require("install.py: error:" in err.getvalue())
 
 
 class RecordTest(TemporaryFolder):
+    """Verify program lookup and persistence."""
+
     def test_record_round_trip_and_tool_path_prefer_a_recorded_file_then_path(
         self,
-    ):
+    ) -> None:
+        """Prefer a working recorded tool over a PATH match."""
         record = self.root / ".scrawler-install.json"
-        self.assertEqual(runtime.installed_tools(record), {})
+        equal(runtime.installed_tools(record), {})
         suffix = ".exe" if os.name == "nt" else ""
         uv, node = (
             self.root / "tools" / (name + suffix) for name in ("uv", "node")
@@ -201,47 +261,46 @@ class RecordTest(TemporaryFolder):
             record, install.MODEL_COMMIT, {"uv": uv, "node": node}
         )
         tools = {"uv": str(uv), "node": str(node)}
-        self.assertEqual(
+        equal(
             json.loads(record.read_text(encoding="utf-8")),
             {"model_commit": install.MODEL_COMMIT, "tools": tools},
         )
-        self.assertIn(
-            '\n  "model_commit"', record.read_text(encoding="utf-8")
+        require(
+            '\n  "model_commit"' in record.read_text(encoding="utf-8")
         )  # json.dumps(..., indent=2)
-        self.assertEqual(
-            runtime.installed_tools(record), {"uv": uv, "node": node}
-        )
-        self.assertEqual(
+        equal(runtime.installed_tools(record), {"uv": uv, "node": node})
+        equal(
             runtime.tool_path("uv", record), str(uv)
         )  # the recorded file before PATH
-        self.assertEqual(runtime.tool_path("node", record), str(node))
-        self.assertEqual(
+        equal(runtime.tool_path("node", record), str(node))
+        equal(
             runtime.tool_path("npm", record), shutil.which("npm")
         )  # never recorded
         uv.unlink()
-        self.assertEqual(
+        equal(
             runtime.tool_path("uv", record), shutil.which("uv")
         )  # gone: PATH again
         record.write_text("{not json", encoding="utf-8")
-        self.assertEqual(
+        equal(
             (runtime.installed_tools(record), runtime.tool_path("uv", record)),
             ({}, shutil.which("uv")),
         )  # a damaged record is no record
 
     def test_programs_come_from_the_record_then_from_path_as_absolute_paths(
         self,
-    ):
+    ) -> None:
+        """Resolve both recorded and discovered paths absolutely."""
         record = self.root / ".scrawler-install.json"
         on_path = {
             name: str(self.root / "bin" / name) for name in install.PROGRAMS
         }
         with patch.object(shutil, "which", on_path.get):
             programs, gone = install.find_programs(record)
-            self.assertEqual(
+            equal(
                 programs,
                 {name: Path(on_path[name]) for name in install.PROGRAMS},
             )
-            self.assertEqual(gone, [])
+            equal(gone, [])
             uv, node = (
                 self.root / "recorded" / name for name in ("uv", "node")
             )
@@ -253,22 +312,16 @@ class RecordTest(TemporaryFolder):
                 record, install.MODEL_COMMIT, {"uv": uv, "node": node}
             )
             programs, gone = install.find_programs(record)
-            self.assertEqual(
-                (programs["uv"], programs["node"], gone), (uv, node, [])
-            )
+            equal((programs["uv"], programs["node"], gone), (uv, node, []))
             uv.unlink()
             programs, gone = install.find_programs(record)
-            self.assertEqual(
-                (programs["uv"], gone), (Path(on_path["uv"]), [("uv", uv)])
-            )
+            equal((programs["uv"], gone), (Path(on_path["uv"]), [("uv", uv)]))
             on_path["git"] = (
                 "git"  # a relative PATH entry becomes an absolute location
             )
-            self.assertEqual(
-                install.find_programs(record)[0]["git"], Path.cwd() / "git"
-            )
+            equal(install.find_programs(record)[0]["git"], Path.cwd() / "git")
             del on_path["git"]
-            with self.assertRaisesRegex(
+            with raises(
                 install.InstallError,
                 "^Required command 'git' was not found in PATH\\. "
                 "See docs/setup.md, then open a new terminal window\\.$",
@@ -277,22 +330,34 @@ class RecordTest(TemporaryFolder):
 
 
 class StagingTest(TemporaryFolder):
-    def setUp(self):
+    """Protect existing files during checkout and cleanup."""
+
+    @override
+    def setUp(self) -> None:
         super().setUp()
         self.project = self.root / "project"
         self.project.mkdir()
 
-    def fill(self, folder):
-        """A folder with a read-only file, as a git clone leaves its object files."""
+    @staticmethod
+    def fill(folder: Path) -> Path:
+        """Create a directory with a read-only Git object.
+
+        Returns:
+            The fixture directory.
+
+        """
         (folder / "objects").mkdir(parents=True)
         (folder / "objects" / "pack").write_bytes(b"pack")
         (folder / "objects" / "pack").chmod(0o444)
         return folder
 
-    def test_only_a_real_folder_directly_inside_the_project_is_removed(self):
+    def test_only_a_real_folder_directly_inside_the_project_is_removed(
+        self,
+    ) -> None:
+        """Restrict staging cleanup to children of the checkout."""
         inside = self.fill(self.project / (".scrawler-model-" + "a" * 32))
-        self.assertTrue(install.remove_staging(inside, self.project))
-        self.assertFalse(inside.exists())
+        require(install.remove_staging(inside, self.project))
+        require(not inside.exists())
         kept = (
             self.fill(
                 self.root / "elsewhere" / (".scrawler-model-" + "b" * 32)
@@ -302,41 +367,50 @@ class StagingTest(TemporaryFolder):
             ),
         )
         for folder in kept:
-            self.assertFalse(install.remove_staging(folder, self.project))
-            self.assertTrue(folder.exists())
+            require(not install.remove_staging(folder, self.project))
+            require(folder.exists())
         a_file = self.project / (
             ".scrawler-model-" + "d" * 32
         )  # a file is not a clone in progress
         a_file.touch()
-        self.assertFalse(install.remove_staging(a_file, self.project))
-        self.assertTrue(a_file.is_file())
-        self.assertFalse(
-            install.remove_staging(
-                self.project / (".scrawler-model-" + "e" * 32), self.project
+        require(not install.remove_staging(a_file, self.project))
+        require(a_file.is_file())
+        require(
+            not (
+                install.remove_staging(
+                    self.project / (".scrawler-model-" + "e" * 32),
+                    self.project,
+                )
             )
         )
 
-    def test_a_link_to_another_folder_is_never_followed(self):
+    def test_a_link_to_another_folder_is_never_followed(self) -> None:
+        """Protect the destination of a directory link."""
         payload = self.root / "elsewhere"
         (payload / "keep").mkdir(parents=True)
         staging = self.project / (".scrawler-model-" + "f" * 32)
         make_link(payload, staging)
-        self.assertFalse(install.remove_staging(staging, self.project))
-        self.assertTrue((payload / "keep").is_dir())
-        self.assertTrue(staging.exists())
+        require(not install.remove_staging(staging, self.project))
+        require((payload / "keep").is_dir())
+        require(staging.exists())
 
 
 class ParsingTest(TemporaryFolder):
-    def test_missing_weights_are_the_nonempty_lines_of_the_check(self):
-        self.assertEqual(
+    """Validate individual environment probes."""
+
+    @staticmethod
+    def test_missing_weights_are_the_nonempty_lines_of_the_check() -> None:
+        """Ignore blank lines in the weight probe."""
+        equal(
             install.parse_missing_weights("a.pt\n\n b.pt \r\n\n"),
             ["a.pt", "b.pt"],
         )
-        self.assertEqual(install.parse_missing_weights(""), [])
+        equal(install.parse_missing_weights(""), [])
 
     def test_weight_check_lists_missing_and_empty_files_of_a_fake_downloader(
         self,
-    ):
+    ) -> None:
+        """Detect absent and empty weights using a local manifest."""
         model = self.root / "model"
         model.mkdir()
         (model / "download_weights.py").write_text(
@@ -345,28 +419,29 @@ class ParsingTest(TemporaryFolder):
         )
         (model / "a.pt").write_bytes(b"weights")
         (model / "b.pt").touch()
-        self.assertEqual(
+        equal(
             install.missing_weights(
                 sys.executable, model / "download_weights.py", "Failed"
             ),
             [str(model / "b.pt"), str(model / "sub" / "c.pt")],
         )
 
-    def test_torch_build_comes_from_the_last_line_of_the_probe(self):
-        build = dict(
-            torch_version="2.9.1",
-            cuda_available=True,
-            cuda_build="12.8",
-            mps_available=False,
-        )
+    def test_torch_build_comes_from_the_last_line_of_the_probe(self) -> None:
+        """Parse the final probe line after diagnostic output."""
+        build = {
+            "torch_version": "2.9.1",
+            "cuda_available": True,
+            "cuda_build": "12.8",
+            "mps_available": False,
+        }
         text = "warning\n" + json.dumps(dict(build, extra=1)) + "\n"
         with patch.object(
             install,
             "run",
-            return_value=subprocess.CompletedProcess([], 0, text, ""),
+            return_value=process.CompletedProcess([], 0, text, ""),
         ) as run:
-            self.assertEqual(install.torch_build("python"), build)
-        self.assertEqual(
+            equal(install.torch_build("python"), build)
+        equal(
             run.call_args.args[0],
             ["python", "-I", "-B", "-c", install.TORCH_BUILD],
         )
@@ -376,58 +451,62 @@ class ParsingTest(TemporaryFolder):
                 patch.object(
                     install,
                     "run",
-                    return_value=subprocess.CompletedProcess(
-                        [], 0, stdout, ""
-                    ),
+                    return_value=process.CompletedProcess([], 0, stdout, ""),
                 ),
-            ):
-                with self.assertRaisesRegex(
+                raises(
                     install.InstallError,
                     "^Could not read the PyTorch build information",
-                ):
-                    install.torch_build("python")
-        with patch.object(
-            install,
-            "run",
-            return_value=subprocess.CompletedProcess([], 1, "", ""),
-        ):
-            with self.assertRaisesRegex(
+                ),
+            ):
+                install.torch_build("python")
+        with (
+            patch.object(
+                install,
+                "run",
+                return_value=process.CompletedProcess([], 1, "", ""),
+            ),
+            raises(
                 install.InstallError,
                 "^Could not load Scrawler-open Python dependencies\\. "
                 "See docs/setup.md \\(exit 1\\)\\.$",
-            ):
-                install.torch_build("python")
+            ),
+        ):
+            install.torch_build("python")
 
-    def test_weights_download_turns_xet_off_only_when_the_user_left_it_alone(
-        self,
-    ):
-        self.assertEqual(
+    @staticmethod
+    def test_default_xet_off_for_weights_download() -> None:
+        """Respect explicit Xet settings when downloading weights."""
+        equal(
             install.download_environment({"A": "1"}),
             {"A": "1", "HF_HUB_DISABLE_XET": "1"},
         )
-        self.assertIsNone(
-            install.download_environment({"HF_HUB_DISABLE_XET": "0"})
+        require(
+            install.download_environment({"HF_HUB_DISABLE_XET": "0"}) is None
         )
 
-    def test_windows_npm_shim_can_be_started_through_node(self):
+    def test_windows_npm_shim_can_be_started_through_node(self) -> None:
+        """Resolve a Windows npm shim to its Node.js entry point."""
         node = self.root / "node"
         npm = self.root / "npm" / "npm.cmd"
         script = npm.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
         call = [str(npm), "--prefix", "mathjax", "ci"]
-        self.assertIsNone(
-            install.batch_fallback(call, node)
+        require(
+            install.batch_fallback(call, node) is None
         )  # npm-cli.js is not there
         script.parent.mkdir(parents=True)
         script.touch()
-        self.assertEqual(
+        equal(
             install.batch_fallback(call, node),
             [str(node), str(script), "--prefix", "mathjax", "ci"],
         )
-        self.assertIsNone(
+        require(
             install.batch_fallback([str(npm.with_name("npm")), "ci"], node)
+            is None
         )  # not a batch file
 
-    def test_probes_are_valid_python_and_cover_the_ps1_checks(self):
+    @staticmethod
+    def test_probes_are_valid_python_and_cover_the_ps1_checks() -> None:
+        """Compile the embedded checks and verify their imports."""
         for snippet in (
             install.CHECK_VENV,
             install.MODEL_MODULES,
@@ -437,28 +516,33 @@ class ParsingTest(TemporaryFolder):
             install.CHECK_EXPORT,
         ):
             compile(snippet, "<probe>", "exec")
-        self.assertTrue(install.TORCH_BUILD.startswith(install.MODEL_MODULES))
-        self.assertIn(
-            "cuda_build=torch.version.cuda, mps_available=torch.backends.mps.is_available()",
-            install.TORCH_BUILD,
+        require(install.TORCH_BUILD.startswith(install.MODEL_MODULES))
+        require(
+            (
+                "cuda_build=torch.version.cuda, "
+                "mps_available=torch.backends.mps.is_available()"
+            )
+            in install.TORCH_BUILD
         )
-        self.assertEqual(
+        equal(
             install.CHECK_VENV,
             "import os, sys; sys.exit(0 if sys.version_info[:2] == (3, 12) "
-            "and sys.prefix != sys.base_prefix and os.path.samefile(sys.prefix, sys.argv[1]) else 1)",
+            "and sys.prefix != sys.base_prefix and "
+            "os.path.samefile(sys.prefix, sys.argv[1]) else 1)",
         )
-        self.assertIn(
-            "for name in manifest['WRITER'] + manifest['SITE']",
-            install.CHECK_WEIGHTS,
+        require(
+            "for name in manifest['WRITER'] + manifest['SITE']"
+            in install.CHECK_WEIGHTS
         )
 
-    def test_result_has_the_documented_shape_and_ascii_json(self):
-        build = dict(
-            torch_version="2.9.1+cu128",
-            cuda_available=True,
-            cuda_build="12.8",
-            mps_available=False,
-        )
+    def test_result_has_the_documented_shape_and_ascii_json(self) -> None:
+        """Check JSON fields and escaping for non-ASCII paths."""
+        build = {
+            "torch_version": "2.9.1+cu128",
+            "cuda_available": True,
+            "cuda_build": "12.8",
+            "mps_available": False,
+        }
         folder = self.root / "инструменты"
         uv, node, python, server = (
             folder / name for name in ("uv", "node", "python", "mcp_server.py")
@@ -466,7 +550,7 @@ class ParsingTest(TemporaryFolder):
         result = install.result_document(
             build, {"uv": uv, "node": node}, python, server
         )
-        self.assertEqual(
+        equal(
             list(result),
             [
                 "status",
@@ -480,7 +564,7 @@ class ParsingTest(TemporaryFolder):
                 "mcp",
             ],
         )
-        self.assertEqual(
+        equal(
             result["mcp"],
             {
                 "command": str(python),
@@ -488,83 +572,93 @@ class ParsingTest(TemporaryFolder):
                 "working_directory": str(runtime.ROOT),
             },
         )
-        self.assertEqual(
+        equal(
             (result["status"], result["weights_terms"]),
             ("ready", install.WEIGHTS_URL),
         )
-        self.assertEqual({key: result[key] for key in build}, build)
+        equal(
+            {key: value for key, value in result.items() if key in build},
+            build,
+        )
         text = json.dumps(result, indent=2)
         text.encode("ascii")
-        self.assertEqual(
-            json.loads(text)["tools"], {"uv": str(uv), "node": str(node)}
-        )
+        equal(json.loads(text)["tools"], {"uv": str(uv), "node": str(node)})
         lines = install.summary(result).splitlines()
-        self.assertEqual(len(lines), 4)
-        self.assertEqual(
+        equal(len(lines), 4)
+        equal(
             lines[0],
-            "Scrawler is ready. PyTorch 2.9.1+cu128, CUDA available True, MPS available False.",
+            (
+                "Scrawler is ready. PyTorch 2.9.1+cu128, CUDA available "
+                "True, MPS available False."
+            ),
         )
-        self.assertEqual(
-            lines[1], f"Scrawler-open weight terms: {install.WEIGHTS_URL}"
-        )
-        self.assertEqual(lines[3], f'"{python}" "{server}"')
+        equal(lines[1], f"Scrawler-open weight terms: {install.WEIGHTS_URL}")
+        equal(lines[3], f'"{python}" "{server}"')
 
 
 class ProcessTest(TemporaryFolder):
+    """Exercise real child interpreters and output streams."""
+
     def test_probes_report_the_exit_code_the_output_and_a_missing_program(
         self,
-    ):
-        self.assertEqual(
+    ) -> None:
+        """Distinguish child failures from missing executables."""
+        equal(
             install.output([sys.executable, "-c", "print('ok')"], "Failed"),
             "ok\n",
         )
-        self.assertTrue(install.succeeded([sys.executable, "-c", "pass"]))
-        self.assertFalse(
-            install.succeeded([sys.executable, "-c", "raise SystemExit(3)"])
+        require(install.succeeded([sys.executable, "-c", "pass"]))
+        require(
+            not (
+                install.succeeded([
+                    sys.executable,
+                    "-c",
+                    "raise SystemExit(3)",
+                ])
+            )
         )
-        with self.assertRaisesRegex(
-            install.InstallError, "^Failed \\(exit 3\\)\\.$"
-        ):
+        with raises(install.InstallError, "^Failed \\(exit 3\\)\\.$"):
             install.output(
                 [sys.executable, "-c", "raise SystemExit(3)"], "Failed"
             )
-        with self.assertRaisesRegex(
-            install.InstallError, "^Failed \\(exit 2\\)\\.$"
-        ):
+        with raises(install.InstallError, "^Failed \\(exit 2\\)\\.$"):
             install.step(
                 [sys.executable, "-c", "raise SystemExit(2)"], "Failed"
             )
         missing = str(self.root / "no-such-program")
-        self.assertFalse(install.succeeded([missing]))
-        with self.assertRaises(install.NotStarted) as stopped:
+        require(not install.succeeded([missing]))
+        with raises(install.NotStartedError) as stopped:
             install.step([missing], "Failed")
-        self.assertIsInstance(stopped.exception, install.InstallError)
-        self.assertRegex(str(stopped.exception), r"^Failed \(.+\)\.$")
+        require(isinstance(stopped.exception, install.InstallError))
+        require(re.search(r"^Failed \(.+\)\.$", str(stopped.exception)))
 
-    def test_installation_step_output_goes_to_stderr(self):
-        with (self.root / "stderr.log").open("w", encoding="utf-8") as handle:
-            with patch.object(sys, "stderr", handle):
-                install.step(
-                    [sys.executable, "-c", "print('progress')"], "Failed"
-                )
-        self.assertEqual(
+    def test_installation_step_output_goes_to_stderr(self) -> None:
+        """Reserve standard output for the installation result."""
+        with (
+            (self.root / "stderr.log").open("w", encoding="utf-8") as handle,
+            patch.object(sys, "stderr", handle),
+        ):
+            install.step([sys.executable, "-c", "print('progress')"], "Failed")
+        equal(
             (self.root / "stderr.log").read_text(encoding="utf-8"),
             "progress\n",
         )
 
     def test_environment_check_accepts_only_the_interpreters_own_3_12_venv(
         self,
-    ):
+    ) -> None:
+        """Check the interpreter belongs to this Python 3.12 env."""
         command = [sys.executable, "-I", "-B", "-c", install.CHECK_VENV]
-        self.assertEqual(
+        equal(
             install.succeeded([*command, sys.prefix]),
             sys.prefix != sys.base_prefix,
         )
-        self.assertFalse(install.succeeded([*command, self.root]))
+        require(not install.succeeded([*command, self.root]))
 
-    def test_errors_are_one_line_on_stderr_with_exit_code_1_and_nothing_on_stdout(
+    def test_report_errors_on_stderr_and_exit_one(
         self,
-    ):
+    ) -> None:
+        """Keep error output on a single diagnostic line."""
         out, err = io.StringIO(), io.StringIO()
         server = self.root / "tools/scrawler/mcp_server.py"
         with (
@@ -575,34 +669,50 @@ class ProcessTest(TemporaryFolder):
             patch.object(sys, "stdout", out),
             patch.object(sys, "stderr", err),
         ):
-            self.assertEqual(install.main(["--json"]), 1)
-            self.assertEqual(install.main([]), 1)
+            equal(install.main(["--json"]), 1)
+            equal(install.main([]), 1)
             with patch.object(
                 install, "install", side_effect=KeyboardInterrupt
             ):
-                self.assertEqual(install.main([]), 130)
-        self.assertEqual(out.getvalue(), "")
-        self.assertEqual(
+                equal(install.main([]), 130)
+        equal(out.getvalue(), "")
+        equal(
             err.getvalue().splitlines(),
             2
             * [
-                f"ERROR: MCP server is missing at '{server}'. "
-                "Use a complete checkout of the Scrawler pipeline."
+                (
+                    f"ERROR: MCP server is missing at '{server}'. "
+                    "Use a complete checkout of the Scrawler pipeline."
+                )
             ],
         )
-        self.assertFalse((self.root / ".scrawler-install.json").exists())
+        require(not (self.root / ".scrawler-install.json").exists())
 
 
 class SimulatedInstallationTest(TemporaryFolder):
-    def machine(self, name, **state):
+    """Run complete installations with simulated dependencies."""
+
+    def machine(self, name: str, **state: object) -> Machine:
+        """Prepare a fresh machine with selected failures.
+
+        Returns:
+            A machine rooted in the test folder.
+
+        """
         machine = Machine(self.root / name)
         machine.root.mkdir()
         for attribute, value in state.items():
             setattr(machine, attribute, value)
         return machine
 
-    def ran(self, machine, *words):
-        """The recorded commands that contain all the words."""
+    @staticmethod
+    def ran(machine: Machine, *words: str) -> list[list[str]]:
+        """Find commands containing all requested arguments.
+
+        Returns:
+            Matching calls in execution order.
+
+        """
         return [
             command
             for command in machine.commands
@@ -611,16 +721,17 @@ class SimulatedInstallationTest(TemporaryFolder):
 
     def test_check_only_verifies_a_complete_installation_and_changes_nothing(
         self,
-    ):
+    ) -> None:
+        """Avoid writes when verifying a complete installation."""
         machine = self.machine("check")
         machine.checkout()
         before = sorted(str(path) for path in machine.root.rglob("*"))
         code, out, err = machine.main("--check-only", "--json")
-        self.assertEqual((code, err), (0, ""))
+        equal((code, err), (0, ""))
         python = runtime.environment_python(machine.root / MCP_VENV)
         model_python = runtime.environment_python(machine.root / "model/.venv")
         server = str(machine.root / "tools/scrawler/mcp_server.py")
-        self.assertEqual(
+        equal(
             json.loads(out),
             {
                 "status": "ready",
@@ -642,46 +753,49 @@ class SimulatedInstallationTest(TemporaryFolder):
             },
         )
         probed = [command[0] for command in machine.commands]
-        self.assertEqual(
+        equal(
             (probed[0], probed[-2]),
             (machine.programs["git"], machine.programs["node"]),
         )
-        self.assertEqual(
+        equal(
             (probed.count(str(model_python)), probed.count(str(python))),
             (3, 2),
         )
-        self.assertFalse(
-            any(INSTALLING & set(command) for command in machine.commands)
+        require(
+            not (
+                any(INSTALLING & set(command) for command in machine.commands)
+            )
         )
-        self.assertFalse((machine.root / ".scrawler-install.json").exists())
-        self.assertEqual(
-            sorted(str(path) for path in machine.root.rglob("*")), before
-        )
+        require(not (machine.root / ".scrawler-install.json").exists())
+        equal(sorted(str(path) for path in machine.root.rglob("*")), before)
         code, out, err = machine.main("--check-only")
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(
+        equal((code, err), (0, ""))
+        equal(
             out.splitlines()[0],
             "Scrawler is ready. PyTorch 2.9.1+cpu, CUDA available False, "
             "MPS available True.",
         )
-        self.assertEqual(out.splitlines()[-1], f'"{python}" "{server}"')
+        equal(out.splitlines()[-1], f'"{python}" "{server}"')
 
-    def test_a_second_run_keeps_what_works_and_refreshes_only_the_mcp_side_and_the_record(
+    def test_second_run_refreshes_mcp_and_record_only(
         self,
-    ):
+    ) -> None:
+        """Reuse working components on a second installation."""
         machine = self.machine("again")
         machine.checkout()
         code, out, err = machine.main("--json")
-        self.assertEqual((code, err), (0, ""))
-        self.assertFalse(
-            any(
-                (INSTALLING - {"pip"}) & set(command)
-                for command in machine.commands
+        equal((code, err), (0, ""))
+        require(
+            not (
+                any(
+                    (INSTALLING - {"pip"}) & set(command)
+                    for command in machine.commands
+                )
             )
         )
         uv = machine.programs["uv"]
         python = runtime.environment_python(machine.root / MCP_VENV)
-        self.assertEqual(
+        equal(
             self.ran(machine, "pip", "install"),
             [
                 [
@@ -695,7 +809,7 @@ class SimulatedInstallationTest(TemporaryFolder):
                 ]
             ],
         )
-        self.assertEqual(
+        equal(
             self.ran(machine, "python", "-c"),
             [[uv, *runtime.EXPORT, "python", "-c", install.CHECK_EXPORT]],
         )
@@ -704,21 +818,66 @@ class SimulatedInstallationTest(TemporaryFolder):
             "uv": machine.programs["uv"],
             "node": machine.programs["node"],
         }
-        self.assertEqual(
+        equal(
             json.loads(record.read_text(encoding="utf-8")),
             {"model_commit": install.MODEL_COMMIT, "tools": tools},
         )
-        self.assertEqual(
+        equal(
             runtime.installed_tools(record),
             {name: Path(path) for name, path in tools.items()},
         )
-        self.assertEqual(json.loads(out)["tools"], tools)
+        equal(json.loads(out)["tools"], tools)
 
-    def test_a_fresh_machine_gets_every_step_of_install_ps1_in_order(self):
+    def _verify_clone(self, machine: Machine) -> None:
+        root, programs = machine.root, machine.programs
+        clone, checkout = (
+            self.ran(machine, "clone")[0],
+            self.ran(machine, "checkout")[0],
+        )
+        staging = Path(clone[-1])
+        equal(staging.parent, root)
+        require(re.search(r"^\.scrawler-model-[0-9a-f]{32}$", staging.name))
+        equal(
+            clone,
+            [
+                programs["git"],
+                "clone",
+                "--no-checkout",
+                install.MODEL_URL,
+                str(staging),
+            ],
+        )
+        equal(
+            checkout,
+            [
+                programs["git"],
+                "-C",
+                str(staging),
+                "checkout",
+                "--detach",
+                install.MODEL_COMMIT,
+            ],
+        )
+        require(
+            (root / "model/.git").is_file()
+        )  # the staging folder became model/
+        equal(
+            [
+                path.name
+                for path in root.iterdir()
+                if path.name.startswith(".scrawler-model-")
+            ],
+            [],
+        )
+
+    def test_a_fresh_machine_gets_every_step_of_install_ps1_in_order(
+        self,
+    ) -> None:
+        """Verify command order and arguments for a fresh checkout."""
         machine = self.machine("fresh", missing=TWO_WEIGHTS)
         machine.create(machine.root / "tools/scrawler/mcp_server.py")
         code, out, err = machine.main("--json", "--torch-backend", "cpu")
-        self.assertEqual(
+        equal(
             (code, err),
             (
                 0,
@@ -727,7 +886,7 @@ class SimulatedInstallationTest(TemporaryFolder):
                 + "\n",
             ),
         )
-        self.assertEqual(
+        equal(
             [
                 next(iter(STEPS & set(command)))
                 for command in machine.commands
@@ -751,46 +910,8 @@ class SimulatedInstallationTest(TemporaryFolder):
             runtime.environment_python(mcp_venv),
         )
         mathjax = root / "model/tools/mathjax"
-        clone, checkout = (
-            self.ran(machine, "clone")[0],
-            self.ran(machine, "checkout")[0],
-        )
-        staging = Path(clone[-1])
-        self.assertEqual(staging.parent, root)
-        self.assertRegex(staging.name, r"^\.scrawler-model-[0-9a-f]{32}$")
-        self.assertEqual(
-            clone,
-            [
-                programs["git"],
-                "clone",
-                "--no-checkout",
-                install.MODEL_URL,
-                str(staging),
-            ],
-        )
-        self.assertEqual(
-            checkout,
-            [
-                programs["git"],
-                "-C",
-                str(staging),
-                "checkout",
-                "--detach",
-                install.MODEL_COMMIT,
-            ],
-        )
-        self.assertTrue(
-            (root / "model/.git").is_file()
-        )  # the staging folder became model/
-        self.assertEqual(
-            [
-                path.name
-                for path in root.iterdir()
-                if path.name.startswith(".scrawler-model-")
-            ],
-            [],
-        )
-        self.assertEqual(
+        self._verify_clone(machine)
+        equal(
             self.ran(machine, "venv"),
             [
                 [
@@ -804,7 +925,7 @@ class SimulatedInstallationTest(TemporaryFolder):
                 for venv in (model_venv, mcp_venv)
             ],
         )
-        self.assertEqual(
+        equal(
             self.ran(machine, "--torch-backend"),
             [
                 [
@@ -823,7 +944,7 @@ class SimulatedInstallationTest(TemporaryFolder):
             ],
         )
         (download,) = self.ran(machine, "--site")
-        self.assertEqual(
+        equal(
             download,
             [
                 str(model_python),
@@ -835,26 +956,26 @@ class SimulatedInstallationTest(TemporaryFolder):
             ],
         )
         environments = [options.get("env") for options in machine.options]
-        self.assertEqual(
+        equal(
             [env is not None for env in environments],
             [command == download for command in machine.commands],
         )
-        self.assertEqual(
+        equal(
             environments[machine.commands.index(download)],
             {**os.environ, install.XET: "1"},
         )
-        self.assertEqual(
+        equal(
             sum(
                 install.CHECK_WEIGHTS in command
                 for command in machine.commands
             ),
             2,
         )  # before and after
-        self.assertEqual(
+        equal(
             self.ran(machine, "--prefix"),
             [[programs["npm"], "--prefix", str(mathjax), "ci"]],
         )
-        self.assertEqual(
+        equal(
             self.ran(machine, f"{root}[mcp]"),
             [
                 [
@@ -868,37 +989,49 @@ class SimulatedInstallationTest(TemporaryFolder):
                 ]
             ],
         )
+        self._verify_runtime(machine, out, mathjax)
+
+    def _verify_runtime(
+        self, machine: Machine, out: str, mathjax: Path
+    ) -> None:
+        root, programs = machine.root, machine.programs
         mathjax_file = str(mathjax / "node_modules/mathjax-full/js/mathjax.js")
         checks = self.ran(machine, "-e")
-        self.assertEqual(
+        equal(
             checks,
             2
             * [[programs["node"], "-e", install.CHECK_MATHJAX, mathjax_file]],
         )
         tools = {"uv": programs["uv"], "node": programs["node"]}
-        self.assertEqual(json.loads(out)["tools"], tools)
-        self.assertEqual(
+        equal(json.loads(out)["tools"], tools)
+        equal(
             runtime.installed_tools(root / ".scrawler-install.json"),
             {name: Path(path) for name, path in tools.items()},
         )
 
-    def test_a_users_xet_setting_is_left_to_the_download(self):
+    def test_a_users_xet_setting_is_left_to_the_download(self) -> None:
+        """Forward an explicit Xet setting unchanged."""
         machine = self.machine("xet", missing="ckpt/a.pt\n")
         machine.create(machine.root / "tools/scrawler/mcp_server.py")
         with patch.dict(os.environ, {install.XET: "0"}):
-            code, out, err = machine.main("--json")
-        self.assertEqual(code, 0, err)
+            code, _out, err = machine.main("--json")
+        equal(code, 0, err)
         (download,) = self.ran(machine, "--site")
-        self.assertIsNone(
+        require(
             machine.options[machine.commands.index(download)].get("env")
+            is None
         )
 
-    def test_expected_failures_are_one_line_on_stderr_with_exit_code_1(self):
-        def server(machine):
+    def test_expected_failures_are_one_line_on_stderr_with_exit_code_1(
+        self,
+    ) -> None:
+        """Check the exit status and message for each failed stage."""
+
+        def server(machine: Machine) -> None:
             machine.create(machine.root / "tools/scrawler/mcp_server.py")
 
-        def complete(machine, without=()):
-            """A complete installation, less the interpreters or MathJax named in without."""
+        def complete(machine: Machine, without: tuple[str, ...] = ()) -> None:
+            """Install everything except the specified components."""
             machine.checkout()
             for item in without:
                 machine.installed.discard(
@@ -908,11 +1041,16 @@ class SimulatedInstallationTest(TemporaryFolder):
                 )
 
         model, model_venv, mcp_venv = "model", "model/.venv", MCP_VENV
-        cpu = lambda m: (
-            f"The existing model environment uses a CUDA build of PyTorch. For a CPU-only build, "
-            f"move '{m.root / model_venv}' aside and rerun with --torch-backend cpu."
-        )
-        rows = [  # name, options, fake state, fixture, failing command words, the error line
+
+        def cpu(m: Machine) -> str:
+            return (
+                "The existing model environment uses a CUDA build of "
+                "PyTorch. For a CPU-only build, "
+                f"move '{m.root / model_venv}' aside and rerun with "
+                "--torch-backend cpu."
+            )
+
+        rows = [
             (
                 "wrong commit",
                 ("--check-only", "--json"),
@@ -920,8 +1058,10 @@ class SimulatedInstallationTest(TemporaryFolder):
                 complete,
                 (),
                 lambda m: (
-                    f"Scrawler-open at '{m.root / model}' is at {'0' * 40}. Expected {install.MODEL_COMMIT}. "
-                    "Move the existing checkout aside or select the expected commit yourself."
+                    f"Scrawler-open at '{m.root / model}' is at {'0' * 40}. "
+                    f"Expected {install.MODEL_COMMIT}. "
+                    "Move the existing checkout aside or select the "
+                    "expected commit yourself."
                 ),
             ),
             (
@@ -930,8 +1070,9 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {"missing": TWO_WEIGHTS},
                 complete,
                 (),
-                lambda m: (
-                    "Required weight files are missing or empty: ckpt/a.pt, ckpt/b.pt. "
+                lambda _m: (
+                    "Required weight files are missing or empty: ckpt/a.pt, "
+                    "ckpt/b.pt. "
                     "Run install.py to download them."
                 ),
             ),
@@ -950,7 +1091,8 @@ class SimulatedInstallationTest(TemporaryFolder):
                 server,
                 (),
                 lambda m: (
-                    f"Scrawler-open is missing at '{m.root / model}'. Run install.py."
+                    f"Scrawler-open is missing at '{m.root / model}'. "
+                    "Run install.py."
                 ),
             ),
             (
@@ -960,7 +1102,8 @@ class SimulatedInstallationTest(TemporaryFolder):
                 lambda m: (server(m), (m.root / model).mkdir()),
                 (),
                 lambda m: (
-                    f"Expected a Scrawler-open checkout at '{m.root / model}'. "
+                    "Expected a Scrawler-open checkout at "
+                    f"'{m.root / model}'. "
                     "Move the existing path aside before installing."
                 ),
             ),
@@ -971,7 +1114,8 @@ class SimulatedInstallationTest(TemporaryFolder):
                 lambda m: m.checkout(environments=(model_venv,)),
                 (),
                 lambda m: (
-                    f"Python environment is missing at '{m.root / mcp_venv}'. Run install.py."
+                    "Python environment is missing at "
+                    f"'{m.root / mcp_venv}'. Run install.py."
                 ),
             ),
             (
@@ -984,7 +1128,8 @@ class SimulatedInstallationTest(TemporaryFolder):
                 ),
                 (),
                 lambda m: (
-                    f"The existing path '{m.root / model_venv}' is not a usable Python 3.12 virtual "
+                    f"The existing path '{m.root / model_venv}' is not a "
+                    "usable Python 3.12 virtual "
                     "environment. Move it aside and rerun install.py."
                 ),
             ),
@@ -994,8 +1139,9 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {},
                 lambda m: complete(m, (model_venv,)),
                 (),
-                lambda m: (
-                    "Could not load Scrawler-open Python dependencies. See docs/setup.md (exit 1)."
+                lambda _m: (
+                    "Could not load Scrawler-open Python dependencies. "
+                    "See docs/setup.md (exit 1)."
                 ),
             ),
             (
@@ -1004,8 +1150,9 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {},
                 lambda m: complete(m, ("mathjax",)),
                 (),
-                lambda m: (
-                    "MathJax is unavailable. Run install.py to install it (exit 1)."
+                lambda _m: (
+                    "MathJax is unavailable. Run install.py to install "
+                    "it (exit 1)."
                 ),
             ),
             (
@@ -1014,8 +1161,9 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {},
                 lambda m: complete(m, (mcp_venv,)),
                 (),
-                lambda m: (
-                    "Could not load MCP server dependencies. Run install.py to install them (exit 1)."
+                lambda _m: (
+                    "Could not load MCP server dependencies. Run "
+                    "install.py to install them (exit 1)."
                 ),
             ),
             (
@@ -1024,8 +1172,9 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {"missing": TWO_WEIGHTS, "arrives": False},
                 complete,
                 (),
-                lambda m: (
-                    "Required weight files are missing or empty: ckpt/a.pt, ckpt/b.pt. "
+                lambda _m: (
+                    "Required weight files are missing or empty: ckpt/a.pt, "
+                    "ckpt/b.pt. "
                     "Run install.py to download them."
                 ),
             ),
@@ -1035,7 +1184,9 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {"missing": TWO_WEIGHTS},
                 complete,
                 ("--site",),
-                lambda m: "Could not download Scrawler-open weights (exit 1).",
+                lambda _m: (
+                    "Could not download Scrawler-open weights (exit 1)."
+                ),
             ),
             (
                 "version unreadable",
@@ -1044,7 +1195,8 @@ class SimulatedInstallationTest(TemporaryFolder):
                 complete,
                 ("rev-parse",),
                 lambda m: (
-                    f"Could not read the Scrawler-open version at '{m.root / model}' (exit 1)."
+                    "Could not read the Scrawler-open version at "
+                    f"'{m.root / model}' (exit 1)."
                 ),
             ),
             (
@@ -1053,7 +1205,7 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {},
                 server,
                 ("clone",),
-                lambda m: "Could not clone Scrawler-open (exit 1).",
+                lambda _m: "Could not clone Scrawler-open (exit 1).",
             ),
             (
                 "checkout fails",
@@ -1061,8 +1213,9 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {},
                 server,
                 ("checkout",),
-                lambda m: (
-                    f"Could not check out Scrawler-open at {install.MODEL_COMMIT} (exit 1)."
+                lambda _m: (
+                    "Could not check out Scrawler-open at "
+                    f"{install.MODEL_COMMIT} (exit 1)."
                 ),
             ),
             (
@@ -1072,7 +1225,8 @@ class SimulatedInstallationTest(TemporaryFolder):
                 server,
                 ("venv",),
                 lambda m: (
-                    f"Could not create the Python 3.12 environment at '{m.root / model_venv}' (exit 1)."
+                    "Could not create the Python 3.12 environment at "
+                    f"'{m.root / model_venv}' (exit 1)."
                 ),
             ),
             (
@@ -1081,8 +1235,9 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {},
                 lambda m: complete(m, (model_venv,)),
                 ("--torch-backend",),
-                lambda m: (
-                    "Could not install Scrawler-open Python dependencies (exit 1)."
+                lambda _m: (
+                    "Could not install Scrawler-open Python "
+                    "dependencies (exit 1)."
                 ),
             ),
             (
@@ -1091,7 +1246,7 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {},
                 lambda m: complete(m, ("mathjax",)),
                 ("ci",),
-                lambda m: "Could not install MathJax (exit 1).",
+                lambda _m: "Could not install MathJax (exit 1).",
             ),
             (
                 "MCP dependencies fail",
@@ -1099,7 +1254,7 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {},
                 complete,
                 ("[mcp]",),
-                lambda m: (
+                lambda _m: (
                     "Could not install MCP server dependencies (exit 1)."
                 ),
             ),
@@ -1109,12 +1264,15 @@ class SimulatedInstallationTest(TemporaryFolder):
                 {},
                 complete,
                 (install.CHECK_EXPORT,),
-                lambda m: (
+                lambda _m: (
                     "Could not prepare PDF export dependencies (exit 1)."
                 ),
             ),
         ]
-        downloading = f"Downloading noncommercial Scrawler-open weights. Terms: {install.WEIGHTS_URL}"
+        downloading = (
+            "Downloading noncommercial Scrawler-open weights. Terms: "
+            f"{install.WEIGHTS_URL}"
+        )
         for index, (
             name,
             options,
@@ -1128,18 +1286,19 @@ class SimulatedInstallationTest(TemporaryFolder):
                 machine.failing = set(failing)
                 fixture(machine)
                 code, out, err = machine.main(*options)
-                self.assertEqual((code, out), (1, ""))
-                # The line about the download is progress on stderr, not part of the error.
-                self.assertEqual(
+                equal((code, out), (1, ""))
+                # The line about the download is progress on stderr, not
+                # part of the error.
+                equal(
                     err.splitlines(),
                     [downloading]
                     * any("--site" in command for command in machine.commands)
                     + ["ERROR: " + expected(machine)],
                 )
-                self.assertFalse(
-                    (machine.root / ".scrawler-install.json").exists()
+                require(
+                    not (machine.root / ".scrawler-install.json").exists()
                 )  # written only at the very end
-                self.assertEqual(
+                equal(
                     [
                         path.name
                         for path in machine.root.iterdir()
@@ -1147,35 +1306,41 @@ class SimulatedInstallationTest(TemporaryFolder):
                     ],
                     [],
                 )
-                if name in ("clone fails", "checkout fails"):
-                    self.assertEqual(
+                if name in {"clone fails", "checkout fails"}:
+                    equal(
                         [path.name for path in machine.root.iterdir()],
                         ["tools"],
                     )  # staging removed
-                if name in (
+                if name in {
                     "download fails",
                     "weights still missing after the download",
-                ):
-                    self.assertEqual(len(self.ran(machine, "--site")), 1)
+                }:
+                    equal(len(self.ran(machine, "--site")), 1)
 
     def test_a_cuda_build_stops_a_cpu_installation_before_anything_is_changed(
         self,
-    ):
+    ) -> None:
+        """Reject a conflicting CUDA build before making changes."""
         machine = self.machine("cuda", cuda_build="12.8", missing=TWO_WEIGHTS)
         machine.checkout()
         code, out, err = machine.main("--torch-backend", "cpu", "--json")
-        self.assertEqual((code, out), (1, ""))
-        self.assertEqual(
+        equal((code, out), (1, ""))
+        equal(
             err,
-            f"ERROR: The existing model environment uses a CUDA build of PyTorch. For a CPU-only "
-            f"build, move '{machine.root / 'model/.venv'}' aside and rerun with "
+            "ERROR: The existing model environment uses a CUDA build of "
+            "PyTorch. For a CPU-only "
+            f"build, move '{machine.root / 'model/.venv'}' aside and rerun "
+            "with "
             "--torch-backend cpu.\n",
         )
-        self.assertFalse(
-            any(INSTALLING & set(command) for command in machine.commands)
+        require(
+            not (
+                any(INSTALLING & set(command) for command in machine.commands)
+            )
         )
 
-    def test_a_gone_recorded_program_is_reported_and_replaced(self):
+    def test_a_gone_recorded_program_is_reported_and_replaced(self) -> None:
+        """Replace a missing tool only during installation."""
         machine = self.machine("gone")
         machine.checkout()
         node = Path(machine.programs["node"])  # the recorded node still starts
@@ -1190,35 +1355,43 @@ class SimulatedInstallationTest(TemporaryFolder):
         )
         before = record.read_text(encoding="utf-8")
         code, out, err = machine.main("--check-only", "--json")
-        self.assertEqual(
+        equal(
             (code, err),
             (
                 0,
-                f"WARNING: the recorded uv at '{moved}' is gone. "
-                f"Run install.py to update '{record}'.\n",
+                (
+                    f"WARNING: the recorded uv at '{moved}' is gone. "
+                    f"Run install.py to update '{record}'.\n"
+                ),
             ),
         )
-        self.assertEqual(
+        equal(
             record.read_text(encoding="utf-8"), before
         )  # a check never writes the record
-        self.assertEqual(
+        equal(
             json.loads(out)["tools"],
             {"uv": machine.programs["uv"], "node": machine.programs["node"]},
         )
         code, out, err = machine.main("--json")
-        self.assertEqual(
+        equal(
             (code, err),
             (
                 0,
-                f"WARNING: the recorded uv at '{moved}' is gone. "
-                f"'{machine.programs['uv']}' from PATH is used and recorded instead.\n",
+                (
+                    f"WARNING: the recorded uv at '{moved}' is gone. "
+                    f"'{machine.programs['uv']}' from PATH is used and "
+                    "recorded instead.\n"
+                ),
             ),
         )
-        self.assertEqual(
+        equal(
             runtime.installed_tools(record)["uv"], Path(machine.programs["uv"])
         )  # rewritten
 
-    def test_an_npm_shim_that_python_refuses_is_started_through_node(self):
+    def test_an_npm_shim_that_python_refuses_is_started_through_node(
+        self,
+    ) -> None:
+        """Retry a refused npm shim through Node.js."""
         machine = self.machine("npm")
         machine.checkout()
         machine.installed.discard("mathjax")
@@ -1230,9 +1403,10 @@ class SimulatedInstallationTest(TemporaryFolder):
         machine.refused.add(str(npm))
         mathjax = machine.root / "model/tools/mathjax"
         code, out, err = machine.main("--json")
-        self.assertEqual((code, err), (0, ""))
-        # The shim is tried as found first; only a program Python cannot start goes through node.
-        self.assertEqual(
+        equal((code, err), (0, ""))
+        # The shim is tried as found first; only a program Python cannot
+        # start goes through node.
+        equal(
             self.ran(machine, "ci"),
             [
                 [str(npm), "--prefix", str(mathjax), "ci"],
@@ -1254,10 +1428,13 @@ class SimulatedInstallationTest(TemporaryFolder):
         machine.programs["npm"] = str(npm)
         machine.refused.add(str(npm))
         code, out, err = machine.main("--json")
-        self.assertEqual((code, out), (1, ""))
-        self.assertEqual(
+        equal((code, out), (1, ""))
+        equal(
             err,
-            "ERROR: Could not install MathJax (batch files are not started with arguments).\n",
+            (
+                "ERROR: Could not install MathJax (batch files are not "
+                "started with arguments).\n"
+            ),
         )
 
 

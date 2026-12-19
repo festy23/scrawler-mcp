@@ -1,6 +1,11 @@
-"""Choose A4 page breaks from measured handwriting and figure geometry."""
+"""Choose A4 page breaks from measured handwriting and figure geometry.
 
-from collections.abc import Sequence
+Copyright 2026 Scrawler MCP contributors.
+"""
+
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+from typing import TypedDict, Unpack
 
 from scrawler_mcp.domain.document import Block, Document, Page
 from scrawler_mcp.domain.ink import InkCache
@@ -22,7 +27,7 @@ from scrawler_mcp.render.layout import (
 AUTO_MIN_SIZE_FACTOR = 0.84
 
 
-def _sizes(minimum):
+def _sizes(minimum: float) -> Iterator[tuple[float, float]]:
     yield 1.0, 1.0
     yield 1.0, 0.83
     sizes = {
@@ -36,7 +41,7 @@ def _sizes(minimum):
         yield size, round(density, 4)
 
 
-def _cut_penalty(previous, following):
+def _cut_penalty(previous: Block, following: Block) -> float:
     if following.role == "continuation":
         return 0.06
     if previous.task and following.task == previous.task:
@@ -44,7 +49,9 @@ def _cut_penalty(previous, following):
     return 0.0
 
 
-def _place_block(pages, seeds, index: int, block: Block) -> None:
+def _place_block(
+    pages: list[PageLayout], seeds: range, index: int, block: Block
+) -> None:
     for seed, page in zip(seeds, pages, strict=True):
         try:
             page.block(index, block)
@@ -53,35 +60,79 @@ def _place_block(pages, seeds, index: int, block: Block) -> None:
             raise FitError(message) from exc
 
 
-def _plan(blocks, cuts, cache, seeds, margin, size, density, page_count):
-    # Each layer holds the cheapest path to each possible endpoint after
-    # writing that number of pages, with its preceding page's endpoint.
-    layers = [{0: (0.0, None)}]
+class PaginationOptions(TypedDict, total=False):
+    """Optional constraints on page count, legibility and seed range."""
+
+    page_count: int | None
+    check_seeds: int
+    min_size_factor: float | None
+
+
+type Layer = dict[int, tuple[float, int]]
+
+
+def _reconstruct(
+    layers: list[Layer], blocks: list[Block]
+) -> list[list[Block]]:
+    pages = []
+    end = len(blocks)
+    for layer in reversed(layers[1:]):
+        start = layer[end][1]
+        pages.append(blocks[start:end])
+        end = start
+    return list(reversed(pages))
+
+
+@dataclass(frozen=True)
+class _Search:
+    cache: InkCache
+    seeds: range
+    margin: float
+    scale: LayoutScale
+    page_count: int | None
+    cuts: list[int]
+
+    def pages(self, number: int) -> list[PageLayout]:
+        metrics = (BASE_SCALE * self.scale.size_factor, self.scale.density)
+        return [
+            PageLayout(self.cache, number, seed, self.margin, metrics)
+            for seed in self.seeds
+        ]
+
+    def empty_space(self, pages: list[PageLayout]) -> float:
+        page_height = PAGE_H - 2 * self.margin
+        total = 0.0
+        for page in pages:
+            bottom = max(
+                page.bottom,
+                max((box[3] for box in page.diagrams), default=0.0),
+            )
+            total += ((PAGE_H - self.margin - bottom) / page_height) ** 2
+        return total / len(pages)
+
+
+def _plan(
+    blocks: list[Block], search: _Search
+) -> tuple[list[list[Block]] | None, str]:
+    layers: list[Layer] = [{0: (0.0, 0)}]
+    cuts, page_count = search.cuts, search.page_count
     limit = page_count if page_count is not None else len(cuts) - 1
     legal_ends = set(cuts[1:])
-    page_height = PAGE_H - 2 * margin
     failure = "No fitting break between the source blocks."
     for number in range(1, limit + 1):
         previous = layers[-1]
-        current = {}
+        current: Layer = {}
         max_end = (
             cuts[-1 - (page_count - number)]
             if page_count is not None
             else cuts[-1]
         )
         for start, (cost, _) in previous.items():
-            if start == len(blocks):
-                continue
-            pages = [
-                PageLayout(
-                    cache, number, seed, margin, BASE_SCALE * size, density
-                )
-                for seed in seeds
-            ]
+            pages = search.pages(number)
             for index in range(start, max_end):
                 block = blocks[index]
                 try:
-                    _place_block(pages, seeds, index - start, block)
+                    _place_block(pages, search.seeds, index - start, block)
                 except FitError as exc:
                     failure = f"Page {number}, {exc}"
                     break
@@ -90,34 +141,17 @@ def _plan(blocks, cuts, cache, seeds, margin, size, density, page_count):
                     page_count == number and end != len(blocks)
                 ):
                     continue
-                # Squared empty space favors pages of comparable height. A
-                # modest break penalty protects natural prose and task boundaries.
-                empty_space = 0.0
-                for page in pages:
-                    bottom = max(
-                        page.bottom,
-                        max((box[3] for box in page.diagrams), default=0.0),
-                    )
-                    empty_space += (
-                        (PAGE_H - margin - bottom) / page_height
-                    ) ** 2
                 penalty = (
                     _cut_penalty(block, blocks[end])
                     if end < len(blocks)
                     else 0.0
                 )
-                score = cost + empty_space / len(seeds) + penalty
+                score = cost + search.empty_space(pages) + penalty
                 if end not in current or score < current[end][0]:
                     current[end] = score, start
         layers.append(current)
         if len(blocks) in current:
-            pages = []
-            end = len(blocks)
-            for layer in reversed(layers[1:]):
-                start = layer[end][1]
-                pages.append(blocks[start:end])
-                end = start
-            return list(reversed(pages)), None
+            return _reconstruct(layers, blocks), failure
         if not current:
             break
     return None, failure
@@ -128,28 +162,41 @@ def paginate(
     cache: InkCache,
     seed: int,
     margin: float,
-    *,
-    page_count: int | None = None,
-    check_seeds: int = 0,
-    min_size_factor: float | None = None,
+    **options: Unpack[PaginationOptions],
 ) -> PaginationPlan:
-    """Return ordered pages and one common scale/density for the requested seeds."""
+    """Choose one scale and a page order that fit every seed.
+
+    Returns:
+        The document and its verified scale.
+
+    Raises:
+        FitError: The requested page count or scale cannot fit.
+        ValueError: The pagination constraints are invalid.
+
+    """
+    page_count = options.get("page_count")
+    check_seeds = options.get("check_seeds", 0)
+    min_size_factor = options.get("min_size_factor")
     validate_margin(margin)
     if not isinstance(check_seeds, int) or check_seeds < 0:
-        raise ValueError("Check seed count must be a non-negative integer.")
+        msg = "Check seed count must be a non-negative integer."
+        raise ValueError(msg)
     if page_count is not None and (
         not isinstance(page_count, int) or page_count < 1
     ):
-        raise ValueError("Page count must be a positive integer.")
+        msg = "Page count must be a positive integer."
+        raise ValueError(msg)
     blocks = list(blocks)
     if not blocks:
-        raise ValueError("No blocks to paginate.")
+        msg = "No blocks to paginate."
+        raise ValueError(msg)
     if min_size_factor is None:
         min_size_factor = (
             AUTO_MIN_SIZE_FACTOR if page_count is None else MIN_SIZE_FACTOR
         )
     if not MIN_SIZE_FACTOR <= min_size_factor <= 1:
-        raise ValueError(f"Minimum size factor must be {MIN_SIZE_FACTOR}–1.")
+        msg = f"Minimum size factor must be {MIN_SIZE_FACTOR}\u20131."
+        raise ValueError(msg)
 
     # A standalone task number stays with the following content.
     cuts = [
@@ -159,16 +206,26 @@ def paginate(
     ]
     cuts = [0, *cuts, len(blocks)]
     if page_count is not None and page_count >= len(cuts):
-        raise FitError(
-            f"Cannot fit exactly {page_count} A4 pages. The source has at most "
+        msg = (
+            f"Cannot fit exactly {page_count} A4 pages. The source has at "
+            "most "
             f"{len(cuts) - 1} groups that can start a page."
         )
+        raise FitError(msg)
 
     seeds = range(seed, seed + check_seeds + 1)
     failure = "No available page size."
     for size, density in _sizes(min_size_factor):
         pages, failure = _plan(
-            blocks, cuts, cache, seeds, margin, size, density, page_count
+            blocks,
+            _Search(
+                cache,
+                seeds,
+                margin,
+                LayoutScale(size, density),
+                page_count,
+                cuts,
+            ),
         )
         if pages is not None:
             document = Document[Page](
@@ -183,6 +240,8 @@ def paginate(
             return PaginationPlan(document, scale)
 
     target = f"exactly {page_count}" if page_count is not None else "automatic"
-    raise FitError(
-        f"Cannot fit {target} A4 pages at size factor {min_size_factor:g} or higher. {failure}"
+    msg = (
+        f"Cannot fit {target} A4 pages at size factor {min_size_factor:g} "
+        f"or higher. {failure}"
     )
+    raise FitError(msg)

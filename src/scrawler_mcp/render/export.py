@@ -1,13 +1,17 @@
-"""Make and verify A4 PNG, SVG, individual PDFs and the combined PDF."""
+"""Make and verify A4 PNG, SVG, individual PDFs and the combined PDF.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 import argparse
-from dataclasses import asdict
 import io
 import json
 import math
-from pathlib import Path
 import shutil
+from dataclasses import asdict
+from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TypedDict
 from xml.sax.saxutils import quoteattr
 
 import pymupdf as fitz
@@ -17,84 +21,107 @@ from scrawler_mcp.domain.document import Block, PageBlock
 from scrawler_mcp.domain.layout import LayoutScale
 from scrawler_mcp.render.cache import load_cache
 from scrawler_mcp.render.layout import (
-    FitError,
     PAGE_H,
     PAGE_W,
     PT_PER_MM,
+    FitError,
+    PageLayout,
+    ensure,
     layout,
 )
+from scrawler_mcp.runtime import write_line
 from scrawler_mcp.source import parse_sources, resolve_sources
 
+DPI_TOLERANCE = 0.01
+PAPER_TOLERANCE = 0.02
 
-def svg(page):
+
+class _Quality(TypedDict):
+    flagged: list[dict[str, object]]
+    summary: dict[str, int]
+
+
+def svg(page: PageLayout) -> str:
+    """Serialize the positioned strokes as an A4 vector image.
+
+    Returns:
+        SVG markup in millimetres.
+
+    Raises:
+        ValueError: A cached fragment lacks a path.
+
+    """
     paths = []
     for p in page.ink:
-        if not p.ink.item.path:
-            raise ValueError(f"Missing stroke path for {p.ink.text!r}")
+        if p.ink.item.path in {None, ""}:
+            msg = f"Missing stroke path for {p.ink.text!r}"
+            raise ValueError(msg)
         paths.append(
-            f'<path transform="translate({p.x:.5f} {p.y:.5f}) rotate({p.angle:.5f}) scale({p.scale:.7f})" '
-            f'd={quoteattr(p.ink.item.path)} stroke-width="{0.275 / p.scale:.5f}"/>'
+            f'<path transform="translate({p.x:.5f} {p.y:.5f}) '
+            f'rotate({p.angle:.5f}) scale({p.scale:.7f})" '
+            f"d={quoteattr(p.ink.item.path)} "
+            f'stroke-width="{0.275 / p.scale:.5f}"/>'
         )
     return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{PAGE_W:g}mm" height="{PAGE_H:g}mm" '
-        f'viewBox="0 0 {PAGE_W:g} {PAGE_H:g}"><rect width="100%" height="100%" fill="white"/>'
-        '<g fill="none" stroke="#181818" stroke-linecap="round" stroke-linejoin="round">'
-        + "".join(paths)
-        + "</g></svg>"
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{PAGE_W:g}mm" '
+        f'height="{PAGE_H:g}mm" '
+        f'viewBox="0 0 {PAGE_W:g} {PAGE_H:g}"><rect width="100%" '
+        'height="100%" fill="white"/>'
+        '<g fill="none" stroke="#181818" stroke-linecap="round" '
+        'stroke-linejoin="round">' + "".join(paths) + "</g></svg>"
     )
 
 
-def draw(pages, stage):
+def draw(pages: list[PageLayout], stage: Path) -> None:
+    """Write one PNG, SVG and PDF per page and a combined PDF."""
     with fitz.open() as combined:
         for n, page in enumerate(pages, 1):
             data = svg(page)
             (stage / f"page{n}.svg").write_text(data, encoding="utf-8")
-            with fitz.open(stream=data.encode(), filetype="svg") as vector:
-                with fitz.open(
+            with (
+                fitz.open(stream=data.encode(), filetype="svg") as vector,
+                fitz.open(
                     stream=vector.convert_to_pdf(), filetype="pdf"
-                ) as ink:
-                    # Normalize the physical page size independently of SVG import.
-                    with fitz.open() as separate:
-                        sheet = separate.new_page(
-                            width=PAGE_W * PT_PER_MM, height=PAGE_H * PT_PER_MM
-                        )
-                        sheet.show_pdf_page(
-                            sheet.rect, ink, 0, keep_proportion=False
-                        )
-                        separate.save(
-                            stage / f"page{n}.pdf", garbage=4, deflate=True
-                        )
-                        combined.insert_pdf(separate)
-                        pixels = sheet.get_pixmap(dpi=300, alpha=False)
-                        with Image.open(
-                            io.BytesIO(pixels.tobytes("png"))
-                        ) as image:
-                            full_size = (
-                                round(PAGE_W / 25.4 * 300),
-                                round(PAGE_H / 25.4 * 300),
-                            )
-                            image.resize(
-                                full_size, Image.Resampling.LANCZOS
-                            ).save(stage / f"page{n}.png", dpi=(300, 300))
+                ) as ink,
+                fitz.open() as separate,
+            ):
+                sheet = separate.new_page(
+                    width=PAGE_W * PT_PER_MM, height=PAGE_H * PT_PER_MM
+                )
+                sheet.show_pdf_page(sheet.rect, ink, 0, keep_proportion=False)
+                separate.save(stage / f"page{n}.pdf", garbage=4, deflate=True)
+                combined.insert_pdf(separate)
+                pixels = sheet.get_pixmap(dpi=300, alpha=False)
+                with Image.open(io.BytesIO(pixels.tobytes("png"))) as image:
+                    full_size = (
+                        round(PAGE_W / 25.4 * 300),
+                        round(PAGE_H / 25.4 * 300),
+                    )
+                    image.resize(full_size, Image.Resampling.LANCZOS).save(
+                        stage / f"page{n}.png", dpi=(300, 300)
+                    )
         combined.save(stage / "pages.pdf", garbage=4, deflate=True)
 
 
-def verify_exports(stage, placed):
+def verify_exports(stage: Path, placed: list[PageLayout]) -> None:
+    """Check PDF geometry and blank diagram areas in each PNG."""
     for n, page in enumerate(placed, 1):
         with fitz.open(stage / f"page{n}.pdf") as pdf:
-            assert (
-                len(pdf) == 1
-                and not pdf[0].get_fonts()
-                and not pdf[0].get_images()
-            )
+            ensure(len(pdf) == 1, "PDF should have exactly one page")
+            ensure(not pdf[0].get_fonts(), "PDF contains fonts")
+            ensure(not pdf[0].get_images(), "PDF contains images")
         with Image.open(stage / f"page{n}.png") as image:
-            assert image.size == (2480, 3508) and all(
-                abs(v - 300) < 0.01 for v in image.info["dpi"]
+            ensure(image.size == (2480, 3508), "Wrong PNG size")
+            ensure(
+                all(abs(v - 300) < DPI_TOLERANCE for v in image.info["dpi"]),
+                "Unexpected PNG resolution",
             )
-            # Every pixel fully inside a reserved figure area must be white.
+            # Every pixel fully inside a reserved figure area must be
+            # white.
             rgb = image.convert("RGB")
             for x0, y0, x1, y1 in page.diagrams:
-                assert x0 <= x1 and y0 <= y1
+                ensure(x0 <= x1, "Reversed figure width")
+                ensure(y0 <= y1, "Reversed figure height")
                 box = (
                     math.ceil(x0 * image.width / PAGE_W),
                     math.ceil(y0 * image.height / PAGE_H),
@@ -104,16 +131,21 @@ def verify_exports(stage, placed):
                 if box[2] <= box[0] or box[3] <= box[1]:
                     continue
                 crop = rgb.crop(box)
-                assert crop.getextrema() == (
-                    (255, 255),
-                    (255, 255),
-                    (255, 255),
-                ), f"Figure area on page {n} is not blank"
+                ensure(
+                    crop.getextrema() == ((255, 255), (255, 255), (255, 255)),
+                    f"Figure area on page {n} is not blank",
+                )
     with fitz.open(stage / "pages.pdf") as pdf:
-        assert len(pdf) == len(placed)
+        ensure(len(pdf) == len(placed), "Wrong combined PDF page count")
         for page in pdf:
-            assert abs(page.rect.width / PT_PER_MM - PAGE_W) < 0.02
-            assert abs(page.rect.height / PT_PER_MM - PAGE_H) < 0.02
+            ensure(
+                abs(page.rect.width / PT_PER_MM - PAGE_W) < PAPER_TOLERANCE,
+                "Wrong PDF width",
+            )
+            ensure(
+                abs(page.rect.height / PT_PER_MM - PAGE_H) < PAPER_TOLERANCE,
+                "Wrong PDF height",
+            )
 
 
 REVIEW_ZOOM = 2  # magnification of the crops on the review sheet
@@ -124,15 +156,15 @@ REVIEW_ALWAYS = (
 REVIEW_WIDTH, REVIEW_HEIGHT = 2400, 6000  # size of one review sheet in pixels
 
 
-def quality(placed):
-    """What the handwriting stage reported about the fragments used on the pages.
+def quality(placed: list[PageLayout]) -> _Quality:
+    """Collect formula risks and recognition mismatches.
 
-    A formula carries "risk" when a symbol was doubtful, forced or written with a fallback stroke,
-    or when two symbols still touch. A text line carries "misread" when the recogniser read it
-    differently from its text, markup and look-alike letters aside.
+    Returns:
+        Flagged fragments and totals by type.
+
     """
-    flagged = []
-    summary = {}
+    flagged: list[dict[str, object]] = []
+    summary: dict[str, int] = {}
     for n, page in enumerate(placed, 1):
         for piece in page.ink:
             notes = piece.ink.item.review_notes()
@@ -148,56 +180,23 @@ def quality(placed):
     return {"flagged": flagged, "summary": summary}
 
 
-def review_sheets(stage, placed, target):
-    """Enlarged crops of every flagged fragment and of the operators named in REVIEW_ALWAYS.
+def review_sheets(
+    stage: Path, placed: list[PageLayout], target: Path
+) -> list[str]:
+    """Enlarge flagged fragments and selected operators for review.
 
-    One image lets a reader check the doubtful places of all pages without paging through them.
-    The sheets are written next to the report in the work folder. -> the file names written.
+    Returns:
+        Names of the sheets written beside the report.
+
     """
     font = ImageFont.load_default(size=26)
-    rows, pages = [], {}
-    for n, page in enumerate(placed, 1):
-        for piece in page.ink:
-            notes = piece.ink.item.review_notes()
-            if not notes and not any(
-                word in piece.ink.text for word in REVIEW_ALWAYS
-            ):
-                continue
-            if n not in pages:
-                pages[n] = Image.open(stage / f"page{n}.png").convert("RGB")
-            image = pages[n]
-            k = image.width / PAGE_W
-            x0, y0, x1, y1 = piece.box
-            crop = image.crop((
-                max(0, int((x0 - 1.5) * k)),
-                max(0, int((y0 - 1.5) * k)),
-                min(image.width, int((x1 + 1.5) * k) + 1),
-                min(image.height, int((y1 + 1.5) * k) + 1),
-            ))
-            zoom = min(REVIEW_ZOOM, (REVIEW_WIDTH - 20) / crop.width)
-            crop = crop.resize(
-                (
-                    max(1, int(crop.width * zoom)),
-                    max(1, int(crop.height * zoom)),
-                ),
-                Image.Resampling.LANCZOS,
-            )
-            label = f"p.{n}  " + "; ".join(
-                (
-                    f"{kind}: {value}"
-                    if isinstance(value, str)
-                    else f"{kind}: {' '.join(map(str, value))}"
-                )
-                for kind, value in notes.items()
-            )
-            rows.append((label, piece.ink.text, crop))
-    for image in pages.values():
-        image.close()
+    rows = _review_rows(stage, placed)
     if not rows:
         return []
-    names, sheet, painter, y, number = [], None, None, 0, 0
+    names: list[str] = []
+    sheet, painter, y, number = None, None, 0, 0
 
-    def save():
+    def save() -> None:
         nonlocal sheet
         if sheet is not None:
             name = (
@@ -232,7 +231,58 @@ def review_sheets(stage, placed, target):
     return names
 
 
+def _review_rows(
+    stage: Path, placed: list[PageLayout]
+) -> list[tuple[str, str, Image.Image]]:
+    rows: list[tuple[str, str, Image.Image]] = []
+    pages: dict[int, Image.Image] = {}
+    for n, page in enumerate(placed, 1):
+        for piece in page.ink:
+            notes = piece.ink.item.review_notes()
+            if not notes and not any(
+                word in piece.ink.text for word in REVIEW_ALWAYS
+            ):
+                continue
+            if n not in pages:
+                pages[n] = Image.open(stage / f"page{n}.png").convert("RGB")
+            image = pages[n]
+            k = image.width / PAGE_W
+            x0, y0, x1, y1 = piece.box
+            crop = image.crop((
+                max(0, int((x0 - 1.5) * k)),
+                max(0, int((y0 - 1.5) * k)),
+                min(image.width, int((x1 + 1.5) * k) + 1),
+                min(image.height, int((y1 + 1.5) * k) + 1),
+            ))
+            zoom = min(REVIEW_ZOOM, (REVIEW_WIDTH - 20) / crop.width)
+            crop = crop.resize(
+                (
+                    max(1, int(crop.width * zoom)),
+                    max(1, int(crop.height * zoom)),
+                ),
+                Image.Resampling.LANCZOS,
+            )
+            label = f"p.{n}  " + "; ".join(
+                (
+                    f"{kind}: {value}"
+                    if isinstance(value, (str, bool))
+                    else f"{kind}: {' '.join(map(str, value))}"
+                )
+                for kind, value in notes.items()
+            )
+            rows.append((label, piece.ink.text, crop))
+    for image in pages.values():
+        image.close()
+    return rows
+
+
 def block_report(block: PageBlock) -> dict[str, object]:
+    """Describe the source block without embedding its rows.
+
+    Returns:
+        Identifiers, role, task and any figure reservation.
+
+    """
     if isinstance(block, Block):
         return {
             "kind": block.kind,
@@ -250,7 +300,34 @@ def block_report(block: PageBlock) -> dict[str, object]:
     }
 
 
-def main():
+def _publish(
+    placed: list[PageLayout], work: Path, output: Path, seed: int
+) -> list[str]:
+    stage = work / f"render-{seed}"
+    stage.mkdir(exist_ok=True)
+    draw(placed, stage)
+    verify_exports(stage, placed)
+    sheets = review_sheets(stage, placed, work)
+    files = [
+        "pages.pdf",
+        *(
+            f"page{n}.{ext}"
+            for n in range(1, len(placed) + 1)
+            for ext in ("png", "pdf", "svg")
+        ),
+    ]
+    # Publish one complete directory. An interrupted copy leaves the
+    # previous output untouched and a retry is still possible.
+    with TemporaryDirectory(prefix=".publish-", dir=work) as temporary:
+        ready = Path(temporary)
+        for file in files:
+            shutil.copy2(stage / file, ready / file)
+        ready.rename(output)
+    return sheets
+
+
+def _arguments() -> argparse.Namespace:
+
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path, nargs="+")
     cli.add_argument("--seed", type=int, default=42)
@@ -272,20 +349,33 @@ def main():
         help="Use the density chosen during automatic pagination.",
     )
     cli.add_argument("--check-only", action="store_true")
-    args = cli.parse_args()
+    return cli.parse_args()
+
+
+def main() -> None:
+    """Check layout across seeds and optionally publish all files.
+
+    Raises:
+        FileExistsError: A previous export is present.
+        ValueError: Fixed layout parameters are incomplete.
+        FitError: A requested seed does not fit.
+
+    """
+    args = _arguments()
     sources = resolve_sources(args.source)
     work = sources[0].parent
     output = work.parent / "output"
     if not args.check_only and output.exists():
-        raise FileExistsError(
-            f"{output} already exists. Move it into work to preserve it before exporting again."
+        msg = (
+            f"{output} already exists. Move it into work to preserve it "
+            "before exporting again."
         )
+        raise FileExistsError(msg)
     document = parse_sources(sources)
     cache = load_cache(work / "ink-cache.json")
     if (args.size_factor is None) != (args.density is None):
-        raise ValueError(
-            "Set both size_factor and density for fixed page layout."
-        )
+        msg = "Set both size_factor and density for fixed page layout."
+        raise ValueError(msg)
     fixed = (
         LayoutScale(args.size_factor, args.density)
         if args.size_factor is not None
@@ -299,10 +389,10 @@ def main():
         try:
             layout(document, cache, seed, args.margin_mm, fixed=fixed)
         except FitError as exc:
-            raise FitError(
-                f"Geometry check failed for seed {seed}. {exc}"
-            ) from exc
+            msg = f"Geometry check failed for seed {seed}. {exc}"
+            raise FitError(msg) from exc
         checked.append(seed)
+    findings = quality(placed)
     report = {
         "seed": args.seed,
         "checked_seeds": checked,
@@ -316,7 +406,7 @@ def main():
             for x in page.ink
             if x.ink.item.recognition_warning
         ],
-        "quality": quality(placed),
+        "quality": findings,
         "pages": [
             {
                 "diagrams_mm": page.diagrams,
@@ -332,34 +422,31 @@ def main():
     (work / report_name).write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    sheets = []
-    if not args.check_only:
-        stage = work / f"render-{args.seed}"
-        stage.mkdir(exist_ok=True)
-        draw(placed, stage)
-        verify_exports(stage, placed)
-        sheets = review_sheets(stage, placed, work)
-        files = [
-            "pages.pdf",
-            *(
-                f"page{n}.{ext}"
-                for n in range(1, len(placed) + 1)
-                for ext in ("png", "pdf", "svg")
-            ),
-        ]
-        # Publish one complete directory. An interrupted copy leaves the
-        # previous output untouched and a retry is still possible.
-        with TemporaryDirectory(prefix=".publish-", dir=work) as temporary:
-            ready = Path(temporary)
-            for file in files:
-                shutil.copy2(stage / file, ready / file)
-            ready.rename(output)
-    flagged = report["quality"]["flagged"]
+    sheets = (
+        [] if args.check_only else _publish(placed, work, output, args.seed)
+    )
+    _summary(
+        sheets,
+        findings,
+        checked,
+        len(placed),
+        len(report["recognition_warnings"]),
+    )
+
+
+def _summary(
+    sheets: list[str],
+    findings: _Quality,
+    checked: list[int],
+    count: int,
+    warnings: int,
+) -> None:
+    flagged = findings["flagged"]
     where = f" work/{sheets[0]}" if sheets else ""
-    print(
-        f"{len(placed)} A4 pages. Geometry checked for seeds {checked}. "
-        f"Text lines read differently: {len(report['recognition_warnings'])}. "
-        f"Fragments to look at{where}: {len(flagged)} {report['quality']['summary']}"
+    write_line(
+        f"{count} A4 pages. Geometry checked for seeds {checked}. "
+        f"Text lines read differently: {warnings}. "
+        f"Fragments to look at{where}: {len(flagged)} {findings['summary']}"
     )
 
 

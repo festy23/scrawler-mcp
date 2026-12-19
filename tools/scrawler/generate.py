@@ -1,4 +1,7 @@
-"""Start generation from the original command-line path."""
+"""Start generation from the original command-line path.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 import sys
 from pathlib import Path

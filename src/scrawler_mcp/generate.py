@@ -1,24 +1,21 @@
-"""Generate handwritten A4 pages from marked TXT sources, on any operating system.
+"""Generate handwritten A4 pages from the TXT files in a work folder.
 
-    python tools/scrawler/generate.py --input <work folder | file ...> [--seed 42]
-        [--margin-mm 6] [--check-seeds 0] [--check-only] [--reference PATH] [--reference-text PATH]
+The model worker writes the strokes. A separate uv environment
+checks the layout and writes a new output directory beside work.
 
-The handwriting model in model/.venv writes the strokes, then layout and export run under uv.
-The input is one folder named work, or source files that all lie in one such folder; the pages
-go to the output folder next to it. Only the standard library is imported here, so any
-Python 3.12 can start this file.
+Copyright 2026 Scrawler MCP contributors.
 """
 
 import argparse
-from contextlib import suppress
 import json
 import os
-from pathlib import Path
-import subprocess
 import sys
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from scrawler_mcp import runtime
+from scrawler_mcp import process, runtime
 
 ROOT = runtime.ROOT
 PERSONAL = (
@@ -31,10 +28,11 @@ PUBLIC = (
 )  # the upstream sample
 
 
-class StageFailure(RuntimeError):
-    """A child stage failed; its exit code becomes the exit code of this process."""
+class StageError(RuntimeError):
+    """Propagate a failed stage's exit code to the caller."""
 
-    def __init__(self, message, code):
+    def __init__(self, message: str, code: int) -> None:
+        """Preserve the child status and map signals to exit code 1."""
         super().__init__(message)
         self.returncode = code
         self.code = (
@@ -42,110 +40,167 @@ class StageFailure(RuntimeError):
         )  # a negative code is a signal on POSIX
 
 
-def install_record():
-    """Where install.py noted the programs started at run time."""
+def install_record() -> Path:
+    """Locate the installation record.
+
+    Returns:
+        The path under the current checkout.
+
+    """
     return ROOT / ".scrawler-install.json"
 
 
-def resolve_input(items):
-    """One work directory, or explicit files in one work folder -> (sources, the work folder)."""
+def resolve_input(items: Sequence[str | Path]) -> tuple[list[Path], Path]:
+    """Check that all inputs belong to one work folder.
+
+    Returns:
+        Ordered paths and their work folder.
+
+    Raises:
+        FileNotFoundError: A source path is missing.
+        ValueError: The inputs span jobs or mix files and folders.
+
+    """
     paths = [Path(item) for item in items]
     if len(paths) == 1 and paths[0].is_dir():
         folder = paths[0].resolve()
         if os.path.normcase(folder.name) != "work":
-            raise ValueError(
-                "Place the input TXT files in the work folder of a generation job."
+            msg = (
+                "Place the input TXT files in the work folder of a "
+                "generation job."
             )
+            raise ValueError(msg)
         return [folder], folder
     sources = []
-    for path in paths:
+    for original in paths:
+        path = original
         if not path.exists():
-            raise FileNotFoundError(f"Source not found: {path}")
+            msg = f"Source not found: {path}"
+            raise FileNotFoundError(msg)
         path = path.resolve()
         if path.is_dir():
-            raise ValueError(
-                "Pass either one work directory or explicit source files."
-            )
+            msg = "Pass either one work directory or explicit source files."
+            raise ValueError(msg)
         if os.path.normcase(path.parent.name) != "work":
-            raise ValueError(
-                "Place the input in the work folder of a generation job."
-            )
+            msg = "Place the input in the work folder of a generation job."
+            raise ValueError(msg)
         sources.append(path)
     if len({path.parent for path in sources}) != 1:
-        raise ValueError(
-            "All source files of one task must be in the same work folder."
-        )
+        msg = "All source files of one task must be in the same work folder."
+        raise ValueError(msg)
     return sources, sources[0].parent
 
 
-def output_folder(work, check_only):
-    """The folder export.py publishes to. An existing one is kept unless nothing is exported."""
+def output_folder(work: Path, *, check_only: bool) -> Path:
+    """Locate the output directory without replacing a prior run.
+
+    Returns:
+        The directory next to the work folder.
+
+    Raises:
+        FileExistsError: An export would overwrite previous results.
+
+    """
     output = work.parent / "output"
     if not check_only and output.exists():
-        raise FileExistsError(
-            f"{output} already exists. Move it into work to preserve it before exporting again."
+        msg = (
+            f"{output} already exists. Move it into work to preserve it "
+            "before exporting again."
         )
+        raise FileExistsError(msg)
     return output
 
 
-def model_python():
-    """The interpreter of model/.venv on this operating system."""
+def model_python() -> str:
+    """Locate the model interpreter.
+
+    Returns:
+        The platform-specific executable path.
+
+    Raises:
+        FileNotFoundError: The model environment is missing.
+
+    """
     python = runtime.environment_python(ROOT / "model/.venv")
     if not python.is_file():
-        raise FileNotFoundError(
-            f"The model environment is missing: {python}. Run install.py; see docs/setup.md."
+        msg = (
+            f"The model environment is missing: {python}. Run install.py; "
+            "see docs/setup.md."
         )
+        raise FileNotFoundError(msg)
     return str(python)
 
 
-def uv_path():
-    """uv at its recorded location, else wherever PATH has it."""
+def uv_path() -> str:
+    """Look for uv in the installation record and then on PATH.
+
+    Returns:
+        The executable path.
+
+    Raises:
+        FileNotFoundError: Neither source provides uv.
+
+    """
     uv = runtime.tool_path("uv", install_record())
     if uv is None:
-        raise FileNotFoundError(
-            "uv was not found. Install it as described in docs/setup.md."
-        )
+        msg = "uv was not found. Install it as described in docs/setup.md."
+        raise FileNotFoundError(msg)
     return uv
 
 
-def child_environment():
-    """A copy of this environment for both stages: UTF-8 Python, recorded programs first on PATH."""
+def child_environment() -> dict[str, str]:
+    """Prepare UTF-8 output and recorded paths for both stages.
+
+    Returns:
+        A copy of the environment for the child process.
+
+    """
     environment = dict(os.environ)
     environment["PATH"] = runtime.search_path(install_record())
     environment["PYTHONUTF8"] = "1"
     return environment
 
 
-def select_reference(reference, reference_text):
-    """-> (the NPY sample, a file with its transcription, a TemporaryDirectory to clean up or None).
+def select_reference(
+    reference: str | Path | None, reference_text: str | Path | None
+) -> tuple[Path, Path, TemporaryDirectory[str] | None]:
+    """Prefer the explicit pair, then personal files, then HWR200.
 
-    An explicit pair is used as given. Otherwise the personal references/my_line.* pair is
-    taken when complete, else the public HWR200 sample with its transcription copied to a
-    temporary file; one line on stderr says so.
+    Returns:
+        The sample, transcript and any temporary directory to clean up.
+
+    Raises:
+        FileNotFoundError: No complete sample is available.
+        ValueError: The explicit pair or public transcript is
+            incomplete.
+
     """
     if (reference is None) != (reference_text is None):
-        raise ValueError("Pass --reference and --reference-text together.")
-    if reference is not None:
+        msg = "Pass --reference and --reference-text together."
+        raise ValueError(msg)
+    if reference is not None and reference_text is not None:
         sample, transcription = Path(reference), Path(reference_text)
         for path in (sample, transcription):
             if not path.is_file():
-                raise FileNotFoundError(
-                    f"Handwriting reference is missing: {path}"
-                )
+                msg = f"Handwriting reference is missing: {path}"
+                raise FileNotFoundError(msg)
         return sample.resolve(), transcription.resolve(), None
     sample, transcription = (ROOT / name for name in PERSONAL)
     if sample.is_file() and transcription.is_file():
         return sample, transcription, None
     sample, metadata = (ROOT / name for name in PUBLIC)
     if not sample.is_file() or not metadata.is_file():
-        raise FileNotFoundError(
+        msg = (
             "No references/my_line.npy and my_line.txt pair and no public "
-            "model/examples/ref_hwr200 sample were found. Pass --reference and --reference-text."
+            "model/examples/ref_hwr200 sample were found. Pass --reference "
+            "and --reference-text."
         )
+        raise FileNotFoundError(msg)
     document = json.loads(metadata.read_text(encoding="utf-8-sig"))
     text = document.get("text") if isinstance(document, dict) else None
     if not isinstance(text, str) or not text.strip():
-        raise ValueError(f"The public sample {metadata} has no transcription.")
+        msg = f"The public sample {metadata} has no transcription."
+        raise ValueError(msg)
     temporary = TemporaryDirectory(prefix="scrawler-reference-")
     transcription = Path(temporary.name) / "ref_hwr200.txt"
     try:
@@ -155,20 +210,35 @@ def select_reference(reference, reference_text):
     except BaseException:
         temporary.cleanup()
         raise
-    print(
-        f"No references/my_line.npy and my_line.txt pair was found: the public sample {sample} is used.",
-        file=sys.stderr,
+    runtime.write_line(
+        (
+            "No references/my_line.npy and my_line.txt pair was found: the "
+            f"public sample {sample} is used."
+        ),
+        error=True,
     )
     return sample, transcription, temporary
 
 
-def decimal(value):
-    """A decimal number for the command line in every locale: 6, 7.5."""
+def decimal(value: float) -> str:
+    """Format a decimal argument without a redundant suffix.
+
+    Returns:
+        A locale-independent decimal string.
+
+    """
     return repr(float(value)).removesuffix(".0")
 
 
-def ink_command(python, sources, sample, transcription):
-    """The handwriting stage. The worker exits together with this process."""
+def ink_command(
+    python: str, sources: list[Path], sample: Path, transcription: Path
+) -> list[str]:
+    """Build the worker command and identify its parent.
+
+    Returns:
+        Arguments for generating or reusing strokes.
+
+    """
     return [
         python,
         "-m",
@@ -183,8 +253,15 @@ def ink_command(python, sources, sample, transcription):
     ]
 
 
-def export_command(uv, sources, seed, margin, check_seeds, check_only):
-    """The layout and export stage under uv. --check-only writes only work/layout-check.json."""
+def export_command(
+    uv: str, sources: list[Path], args: argparse.Namespace
+) -> list[str]:
+    """Build the uv command for layout and export.
+
+    Returns:
+        Arguments including the requested seed range.
+
+    """
     command = [
         uv,
         *runtime.EXPORT,
@@ -193,40 +270,58 @@ def export_command(uv, sources, seed, margin, check_seeds, check_only):
         "scrawler_mcp.render.export",
         *map(str, sources),
         "--seed",
-        str(seed),
+        str(args.seed),
         "--margin-mm",
-        decimal(margin),
+        decimal(args.margin_mm),
         "--check-seeds",
-        str(check_seeds),
+        str(args.check_seeds),
     ]
-    if check_only:
+    if args.check_only:
         command.append("--check-only")
     return command
 
 
-def stage(command, environment, failure):
-    """Run a child with the output of this process. A non-zero exit ends the generation."""
-    code = subprocess.run(command, env=environment).returncode
+def stage(
+    command: list[str], environment: dict[str, str], failure: str
+) -> None:
+    """Run a generation stage with inherited output.
+
+    Raises:
+        StageError: The command exited unsuccessfully.
+
+    """
+    code = process.run(command, env=environment).returncode
     if code:
-        raise StageFailure(f"{failure} ({code}).", code)
+        msg = f"{failure} ({code})."
+        raise StageError(msg, code)
 
 
-def after_accelerator_crash(failure: StageFailure, environment: dict) -> bool:
-    """Whether the handwriting process was killed by a signal where the Metal accelerator is the likely cause.
+def after_accelerator_crash(
+    failure: StageError, environment: Mapping[str, str]
+) -> bool:
+    """Check whether a signal warrants a CPU retry on macOS.
 
-    On Apple Silicon the Metal accelerator aborts the process in some virtual machines, for example
-    on a hosted macOS runner. A device chosen by the user is respected; the automatic choice is
-    replaced by the CPU once.
+    Returns:
+        True only when the user left device selection automatic.
+
     """
     return (
         failure.returncode < 0
-        and not environment.get("SCRAWLER_DEVICE")
+        and not environment.get("SCRAWLER_DEVICE", "")
         and sys.platform == "darwin"
     )
 
 
-def parse_arguments(argv):
-    """The command line; the margin must be within 5 to 15 mm."""
+def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
+    """Parse generation options and validate the paper margin.
+
+    Returns:
+        The selected sources and rendering settings.
+
+    Raises:
+        ValueError: The margin falls outside 5 to 15 mm.
+
+    """
     cli = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -236,7 +331,9 @@ def parse_arguments(argv):
         nargs="+",
         required=True,
         metavar="PATH",
-        help="one work folder, or source files that all lie in one work folder",
+        help=(
+            "one work folder, or source files that all lie in one work folder"
+        ),
     )
     cli.add_argument("--seed", type=int, default=42)
     cli.add_argument(
@@ -259,7 +356,10 @@ def parse_arguments(argv):
     cli.add_argument(
         "--reference",
         metavar="PATH",
-        help="NPY handwriting sample; default references/my_line.npy, else the public HWR200 sample",
+        help=(
+            "NPY handwriting sample; default references/my_line.npy, else "
+            "the public HWR200 sample"
+        ),
     )
     cli.add_argument(
         "--reference-text",
@@ -267,55 +367,79 @@ def parse_arguments(argv):
         help="UTF-8 transcription of the sample",
     )
     args = cli.parse_args(argv)
-    if not 5 <= args.margin_mm <= 15:
-        raise ValueError("--margin-mm must be between 5 and 15.")
+    min_margin, max_margin = 5, 15
+    if not min_margin <= args.margin_mm <= max_margin:
+        msg = "--margin-mm must be between 5 and 15."
+        raise ValueError(msg)
     return args
 
 
-def main(argv=None) -> int:
-    """-> 0, 1 for an expected error, 130 after Ctrl+C, or the exit code of a failed stage."""
+type Prepared = tuple[list[Path], str, str]
+
+
+def _prepare(args: argparse.Namespace) -> Prepared:
+    sources, work = resolve_input(args.input)
+    output_folder(work, check_only=args.check_only)
+    python, uv = model_python(), uv_path()
+    return sources, python, uv
+
+
+def _generate(
+    args: argparse.Namespace, pair: tuple[Path, Path], prepared: Prepared
+) -> None:
+    sources, python, uv = prepared
+    sample, transcription = pair
+    environment = child_environment()
+    ink = ink_command(python, sources, sample, transcription)
+    try:
+        stage(ink, environment, "Handwriting generation failed")
+    except StageError as error:
+        if not after_accelerator_crash(error, environment):
+            raise
+        runtime.write_line(
+            (
+                "The handwriting process was stopped by a signal. One more "
+                "attempt on the CPU: SCRAWLER_DEVICE=cpu"
+            ),
+            error=True,
+        )
+        environment["SCRAWLER_DEVICE"] = "cpu"
+        stage(ink, environment, "Handwriting generation failed")
+    stage(
+        export_command(
+            uv,
+            sources,
+            args,
+        ),
+        environment,
+        "Layout or export failed",
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the handwriting and export stages in sequence.
+
+    Returns:
+        Zero on success, 130 on interruption or the failure code.
+
+    """
     runtime.utf8_streams()
     temporary = None
     try:
         args = parse_arguments(argv)
-        sources, work = resolve_input(args.input)
-        output_folder(work, args.check_only)
-        python, uv = model_python(), uv_path()
+        prepared = _prepare(args)
         sample, transcription, temporary = select_reference(
             args.reference, args.reference_text
         )
-        environment = child_environment()
-        ink = ink_command(python, sources, sample, transcription)
-        try:
-            stage(ink, environment, "Handwriting generation failed")
-        except StageFailure as error:
-            if not after_accelerator_crash(error, environment):
-                raise
-            print(
-                "The handwriting process was stopped by a signal. One more attempt on the CPU: SCRAWLER_DEVICE=cpu",
-                file=sys.stderr,
-            )
-            environment["SCRAWLER_DEVICE"] = "cpu"
-            stage(ink, environment, "Handwriting generation failed")
-        stage(
-            export_command(
-                uv,
-                sources,
-                args.seed,
-                args.margin_mm,
-                args.check_seeds,
-                args.check_only,
-            ),
-            environment,
-            "Layout or export failed",
-        )
-        return 0
-    except StageFailure as error:
+        _generate(args, (sample, transcription), prepared)
+    except StageError as error:
         return runtime.report(error, error.code)
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, RuntimeError) as error:
         return runtime.report(error, 1)
+    else:
+        return 0
     finally:
         with suppress(OSError):
             if temporary is not None:

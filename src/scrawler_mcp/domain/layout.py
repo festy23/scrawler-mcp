@@ -1,4 +1,7 @@
-"""Use the same scale on every page of a pagination plan."""
+"""Use the same scale on every page of a pagination plan.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 from typing import Annotated
 

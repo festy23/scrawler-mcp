@@ -1,4 +1,7 @@
-"""Verify cache validation and file compatibility."""
+"""Verify cache validation and file compatibility.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 import json
 import unittest
@@ -10,6 +13,7 @@ from pydantic import ValidationError
 
 from scrawler_mcp.domain.ink import InkCache, InkVariant
 from scrawler_mcp.render.cache import load_cache, resume_cache, save_cache
+from tests.checks import equal, raises, require
 
 
 class InkCacheTests(unittest.TestCase):
@@ -30,6 +34,7 @@ class InkCacheTests(unittest.TestCase):
     def test_existing_cache_round_trip_preserves_aliases_and_omissions(
         self,
     ) -> None:
+        """Preserve existing aliases and omitted cache fields."""
         formula = {
             **self.sample,
             "drawn again": 2,
@@ -43,34 +48,32 @@ class InkCacheTests(unittest.TestCase):
         }
         self.path.write_text(json.dumps(raw), encoding="utf-8-sig")
         cache, fresh = resume_cache(self.path, "same")
-        self.assertFalse(fresh)
-        self.assertEqual(cache.variant("math", "x", 0).drawn_again, 2)
-        self.assertEqual(
-            cache.variant("math", "x", 0).review_notes(), formula["risk"]
-        )
-        self.assertEqual(
+        require(not fresh)
+        equal(cache.variant("math", "x", 0).drawn_again, 2)
+        equal(cache.variant("math", "x", 0).review_notes(), formula["risk"])
+        equal(
             cache.variant("text", "кит", 0).review_notes(), {"misread": "кот"}
         )
         save_cache(self.path, cache)
-        self.assertEqual(
-            json.loads(self.path.read_text(encoding="utf-8")), raw
-        )
-        self.assertEqual(load_cache(self.path), cache)
-        self.assertFalse(self.path.with_suffix(".tmp").exists())
+        equal(json.loads(self.path.read_text(encoding="utf-8")), raw)
+        equal(load_cache(self.path), cache)
+        require(not self.path.with_suffix(".tmp").exists())
 
     def test_stale_cache_is_ignored_before_validation(self) -> None:
+        """Skip stale data before validating its contents."""
         self.path.write_text(
             '{"fingerprint":"old","items":{ "math":{"x":[]} }}',
             encoding="utf-8",
         )
         cache, fresh = resume_cache(self.path, "new")
-        self.assertTrue(fresh)
-        self.assertEqual(cache.items, {"text": {}, "math": {}})
-        self.assertEqual(cache.fingerprint, "new")
-        with self.assertRaises(ValidationError):
+        require(fresh)
+        equal(cache.items, {"text": {}, "math": {}})
+        equal(cache.fingerprint, "new")
+        with raises(ValidationError):
             load_cache(self.path)
 
     def test_invalid_geometry_and_empty_variants_fail_on_load(self) -> None:
+        """Reject invalid geometry and empty variant lists."""
         for variants in (
             [],
             [{**self.sample, "width": 0}],
@@ -79,17 +82,18 @@ class InkCacheTests(unittest.TestCase):
         ):
             with (
                 self.subTest(variants=variants),
-                self.assertRaises(ValidationError),
+                raises(ValidationError),
             ):
                 InkCache.model_validate({"items": {"text": {"x": variants}}})
 
     def test_variants_cycle_in_written_order(self) -> None:
+        """Cycle through samples in writing order."""
         cache = InkCache.model_validate({
             "items": {
                 "text": {"x": [self.sample, {**self.sample, "width": 22}]}
             }
         })
-        self.assertEqual(
+        equal(
             [cache.variant("text", "x", i).width for i in range(3)],
             [15, 22, 15],
         )
@@ -97,16 +101,19 @@ class InkCacheTests(unittest.TestCase):
     def test_explicit_recognition_result_takes_priority_over_legacy_error_rate(
         self,
     ) -> None:
-        self.assertTrue(
+        """Prefer explicit recognition over legacy error rates."""
+        require(
             InkVariant.model_validate({
                 **self.sample,
                 "cer": 0.25,
             }).recognition_warning
         )
-        self.assertFalse(
-            InkVariant.model_validate({
-                **self.sample,
-                "cer": 0.25,
-                "misread": False,
-            }).recognition_warning
+        require(
+            not (
+                InkVariant.model_validate({
+                    **self.sample,
+                    "cer": 0.25,
+                    "misread": False,
+                }).recognition_warning
+            )
         )

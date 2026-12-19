@@ -1,4 +1,7 @@
-"""Validate the JSON exchanged by the worker and the renderer."""
+"""Validate the JSON exchanged by the worker and the renderer.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 from typing import Annotated
 
@@ -29,7 +32,12 @@ class InkVariant(
         return bool(self.cer) if self.misread is None else self.misread
 
     def review_notes(self) -> dict[str, list[str] | bool | str]:
-        """Combine formula risks and text recognition mismatches."""
+        """Combine formula risks and text recognition mismatches.
+
+        Returns:
+            Recorded risks and any incorrect transcription.
+
+        """
         notes: dict[str, list[str] | bool | str] = {**self.risk}
         if self.misread is True:
             notes["misread"] = self.guess
@@ -48,6 +56,11 @@ class InkCache(BaseModel, strict=True, extra="forbid"):
     def variant(
         self, kind: PartKind, text: str, occurrence: int
     ) -> InkVariant:
-        """Cycle through the saved variants of a repeated fragment."""
+        """Cycle through the saved variants of a repeated fragment.
+
+        Returns:
+            The variant at the cyclic occurrence index.
+
+        """
         variants = self.items[kind][text]
         return variants[occurrence % len(variants)]

@@ -1,4 +1,7 @@
-"""Exercise the local MCP server with a sample page."""
+"""Exercise the local MCP server with a sample page.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 from scrawler_mcp.mcp_smoke import main
 

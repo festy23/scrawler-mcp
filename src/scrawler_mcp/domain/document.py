@@ -1,4 +1,7 @@
-"""Compose source blocks into pages and count handwriting variants."""
+"""Compose source blocks into pages and count handwriting variants.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 from collections import Counter
 from collections.abc import Iterator
@@ -27,14 +30,22 @@ class Block:
     kind: Literal["block"] = "block"
 
     def __post_init__(self) -> None:
-        """Resolve numbering and figure constraints on a complete block."""
+        """Check numbering and figure placement.
+
+        Raises:
+            ValueError: Rows or anchors contradict the block role.
+
+        """
         if self.role == "figure":
             if (
                 not self.figure
                 or self.figure.side != "full"
                 or self.figure.after != "block_start"
             ):
-                msg = f"figure block {self.id!r} needs a full-width figure with after=block_start"
+                msg = (
+                    f"figure block {self.id!r} needs a full-width figure "
+                    "with after=block_start"
+                )
                 raise ValueError(msg)
         elif not self.rows:
             msg = f"empty block {self.id!r}"
@@ -46,18 +57,22 @@ class Block:
             raise ValueError(msg)
         if self.figure:
             if self.figure.anchor != self.id:
-                msg = f"figure {self.figure.id!r} must anchor to block {self.id!r}"
+                msg = (
+                    f"figure {self.figure.id!r} must anchor to block "
+                    f"{self.id!r}"
+                )
                 raise ValueError(msg)
             if self.figure.after == "task_number" and not self.starts_number:
                 msg = (
                     f"figure {self.figure.id!r} uses after=task_number, "
-                    f"but block {self.id!r} does not start with a task number line"
+                    f"but block {self.id!r} does not start with a task "
+                    "number line"
                 )
                 raise ValueError(msg)
 
     @property
     def starts_number(self) -> bool:
-        """Return whether a figure can follow the task number."""
+        """Whether the block begins with an exercise number."""
         return bool(self.rows) and self.rows[0].number
 
 
@@ -70,7 +85,12 @@ class LegacyText:
     aside: bool = False
 
     def __post_init__(self) -> None:
-        """Keep exercise numbers out of ordinary paragraphs."""
+        """Keep exercise numbers out of ordinary paragraphs.
+
+        Raises:
+            ValueError: An exercise number appears outside a heading.
+
+        """
         if self.kind == "number":
             if len(self.rows) != 1 or not self.rows[0].number or self.aside:
                 msg = "An exercise number requires a single heading row"
@@ -108,7 +128,15 @@ class LegacyPage(BaseModel, frozen=True, strict=True, extra="forbid"):
 
     @model_validator(mode="after")
     def check_diagrams(self) -> Self:
-        """Reject missing, nested or unmatched diagram markers."""
+        """Reject missing, nested or unmatched diagram markers.
+
+        Returns:
+            The validated page.
+
+        Raises:
+            ValueError: Diagram markers are nested or unpaired.
+
+        """
         diagram = False
         for block in self.blocks:
             if isinstance(block, DiagramStart):
@@ -138,7 +166,15 @@ class Page(BaseModel, frozen=True, strict=True, extra="forbid"):
 
     @model_validator(mode="after")
     def unique_ids(self) -> Self:
-        """Prevent ambiguous anchors on a single page."""
+        """Prevent ambiguous anchors on a single page.
+
+        Returns:
+            The page with unambiguous anchors.
+
+        Raises:
+            ValueError: A block or figure ID occurs twice.
+
+        """
         blocks = set()
         figures = set()
         for block in self.blocks:
@@ -162,7 +198,12 @@ class Document[P: Page | LegacyPage](
     pages: Annotated[tuple[P, ...], Field(min_length=1)]
 
     def parts(self) -> Iterator[Part]:
-        """Yield fragments in reading order, skipping layout markers."""
+        """Yield fragments in reading order, skipping layout markers.
+
+        Yields:
+            Each text or math fragment in source order.
+
+        """
         for page in self.pages:
             for block in page.blocks:
                 if isinstance(block, (Block, LegacyText)):
@@ -170,7 +211,12 @@ class Document[P: Page | LegacyPage](
                         yield from row.parts
 
     def ink_requests(self) -> dict[tuple[PartKind, str], int]:
-        """Count distinct variants in order of first use."""
+        """Count distinct variants in order of first use.
+
+        Returns:
+            Variant counts keyed by fragment kind and text.
+
+        """
         counts: Counter[tuple[PartKind, str]] = Counter()
         for part in self.parts():
             counts[part.kind, part.text] += 1

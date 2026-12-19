@@ -1,3 +1,8 @@
+"""Check A4 export with synthetic strokes.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
+
 import json
 import sys
 import unittest
@@ -8,15 +13,47 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from tests.checks import equal, require
+
+if find_spec("pymupdf") and find_spec("PIL"):
+    import pymupdf as pdf
+
+    from scrawler_mcp.domain.content import Figure
+    from scrawler_mcp.domain.document import Block, Document, Page
+    from scrawler_mcp.domain.ink import InkCache
+    from scrawler_mcp.pdf.extract import extract_pdf
+    from scrawler_mcp.render.export import draw, main, verify_exports
+    from scrawler_mcp.render.layout import layout
+
 
 @unittest.skipUnless(
     find_spec("pymupdf") and find_spec("PIL"),
     "requires PDF export dependencies",
 )
 class ExportTests(unittest.TestCase):
-    def test_check_only_writes_report_and_finishes_without_rendering(self):
-        from scrawler_mcp.render.export import main
+    """Check staged files and exported page geometry."""
 
+    @staticmethod
+    def test_pdf_extraction_includes_the_whole_stroke() -> None:
+        """Extend each edge by half the width of the pen."""
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            path = work / "drawing.pdf"
+            with pdf.open() as document:
+                page = document.new_page(width=250, height=320)
+                page.draw_line((50, 50), (140, 140), width=1)
+                page.insert_text((60, 180), "Example")
+                document.save(path)
+            result = extract_pdf(path, work, ocr="never")
+            figure, text = result["pages"][0]["items"]
+            equal(figure["kind"], "figure")
+            equal(figure["bbox"], [49.5, 49.5, 140.5, 140.5])
+            require((work / figure["crop"]).is_file())
+            equal(text["text"], "Example")
+
+    @staticmethod
+    def test_check_only_writes_report_and_finishes_without_rendering() -> None:
+        """Keep check-only runs free of rendered files."""
         with TemporaryDirectory() as directory:
             job = Path(directory)
             work = job / "work"
@@ -35,39 +72,37 @@ class ExportTests(unittest.TestCase):
             )
 
             stdout = StringIO()
-            with patch.object(
-                sys,
-                "argv",
-                [
-                    "export.py",
-                    str(source),
-                    "--check-only",
-                    "--check-seeds",
-                    "1",
-                ],
+            with (
+                patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "export.py",
+                        str(source),
+                        "--check-only",
+                        "--check-seeds",
+                        "1",
+                    ],
+                ),
+                redirect_stdout(stdout),
             ):
-                with redirect_stdout(stdout):
-                    main()
+                main()
 
             report = json.loads(
                 (work / "layout-check.json").read_text(encoding="utf-8")
             )
-            self.assertEqual(report["checked_seeds"], [42, 43])
-            self.assertEqual(len(report["pages"]), 1)
-            self.assertIn(
-                "1 A4 pages. Geometry checked for seeds [42, 43].",
-                stdout.getvalue(),
+            equal(report["checked_seeds"], [42, 43])
+            equal(len(report["pages"]), 1)
+            require(
+                "1 A4 pages. Geometry checked for seeds [42, 43]."
+                in stdout.getvalue()
             )
-            self.assertFalse((job / "output").exists())
-            self.assertFalse((work / "render-42").exists())
+            require(not (job / "output").exists())
+            require(not (work / "render-42").exists())
 
-    def test_verify_exports_accepts_a_figure_shorter_than_one_pixel(self):
-        from scrawler_mcp.render.export import draw, verify_exports
-        from scrawler_mcp.render.layout import layout
-        from scrawler_mcp.domain.ink import InkCache
-        from scrawler_mcp.domain.content import Figure
-        from scrawler_mcp.domain.document import Block, Document, Page
-
+    @staticmethod
+    def test_verify_exports_accepts_a_figure_shorter_than_one_pixel() -> None:
+        """Allow a reservation that covers no complete pixel."""
         figure = Figure(
             "F1",
             "B1",

@@ -1,26 +1,26 @@
-"""Install Scrawler and its local MCP server on Windows, macOS or Linux.
+"""Install or verify Scrawler and its local MCP server.
 
-    uv run --no-project --python 3.12 tools/scrawler/install.py [--torch-backend auto|cpu] [--check-only] [--json]
+Provide Git, Node.js, npm and uv on PATH. The installer prepares two
+Python environments, the pinned model, its weights and MathJax. Use
+--check-only to verify an installation without changing it. See
+docs/setup.md for the model and weight terms.
 
-Git, Node.js LTS with npm and uv must be on PATH; Python 3.12 comes from uv. The pinned
-Scrawler-open checkout, two Python 3.12 environments, the weights, MathJax and the MCP server
-dependencies are installed and verified, or only verified with --check-only. --json writes one
-JSON result to stdout while all progress goes to stderr. See docs/setup.md for the model and
-weight terms. Only the standard library is imported, so the Python 3.12 supplied by uv can
-start this file.
+Copyright 2026 Scrawler MCP contributors.
 """
 
 import argparse
+import asyncio
 import json
 import os
-from pathlib import Path
 import secrets
 import shutil
 import stat
-import subprocess
 import sys
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import TypedDict, Unpack
 
-from scrawler_mcp import runtime
+from scrawler_mcp import process, runtime
 
 MODEL_URL = "https://github.com/Levos06/Scrawler-open.git"
 MODEL_COMMIT = "ed97ff135c8aee81236265cba5a3ec783ee60fab"
@@ -33,7 +33,8 @@ RECORDED = (
 XET = "HF_HUB_DISABLE_XET"
 
 CHECK_VENV = (
-    "import os, sys; sys.exit(0 if sys.version_info[:2] == (3, 12) and sys.prefix != sys.base_prefix "
+    "import os, sys; sys.exit(0 if sys.version_info[:2] == (3, 12) and "
+    "sys.prefix != sys.base_prefix "
     "and os.path.samefile(sys.prefix, sys.argv[1]) else 1)"
 )
 MODEL_MODULES = (
@@ -65,38 +66,61 @@ class InstallError(Exception):
     """A failure reported as one line, without a traceback."""
 
 
-class NotStarted(InstallError):
+class NotStartedError(InstallError):
     """A program could not be started at all."""
 
 
 def say(message: str) -> None:
-    """Progress and warnings go to stderr, so stdout carries only the result."""
-    print(message, file=sys.stderr, flush=True)
+    """Send progress and warnings to stderr."""
+    runtime.write_line(message, error=True)
 
 
-def run(command: list, **options) -> subprocess.CompletedProcess:
-    """A child started from the project root with an argument list, never through a shell."""
-    return subprocess.run(
-        [os.fspath(part) for part in command], cwd=runtime.ROOT, **options
-    )
+def run(
+    command: process.Command, **options: Unpack[process.RunOptions]
+) -> process.CompletedProcess:
+    """Start a program from the checkout without a shell.
+
+    Returns:
+        The exit status and captured output.
+
+    """
+    options["cwd"] = runtime.ROOT
+    return process.run([os.fspath(part) for part in command], **options)
 
 
-def step(command: list, failure: str, env: dict | None = None) -> None:
-    """Run an installation step with its output on stderr. A non-zero exit is an error."""
+def step(
+    command: process.Command, failure: str, env: dict[str, str] | None = None
+) -> None:
+    """Send progress to stderr while installing dependencies.
+
+    Raises:
+        InstallError: The program exited unsuccessfully.
+        NotStartedError: The program could not start.
+
+    """
     try:
         code = run(command, stdout=sys.stderr, env=env).returncode
     except (OSError, ValueError) as error:
-        raise NotStarted(f"{failure} ({error}).") from error
+        msg = f"{failure} ({error})."
+        raise NotStartedError(msg) from error
     if code != 0:
-        raise InstallError(f"{failure} (exit {code}).")
+        msg = f"{failure} (exit {code})."
+        raise InstallError(msg)
 
 
-def succeeded(command: list) -> bool:
-    """Whether a probe exits 0. Its output, and a program that cannot be started, count as failure."""
+def succeeded(command: process.Command) -> bool:
+    """Run a quiet availability probe.
+
+    Returns:
+        True if the program started and exited successfully.
+
+    """
     try:
         return (
             run(
-                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                command,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
             ).returncode
             == 0
         )
@@ -104,37 +128,52 @@ def succeeded(command: list) -> bool:
         return False
 
 
-def output(command: list, failure: str) -> str:
-    """The UTF-8 text a probe prints; its diagnostics stay on stderr. An error names the failed probe."""
+def output(command: process.Command, failure: str) -> str:
+    """Read UTF-8 output from a successful probe.
+
+    Returns:
+        The complete standard output.
+
+    Raises:
+        InstallError: The probe exited unsuccessfully.
+        NotStartedError: The program could not start.
+
+    """
     try:
-        completed = run(
-            command, stdout=subprocess.PIPE, encoding="utf-8", errors="replace"
-        )
+        completed = run(command, stdout=asyncio.subprocess.PIPE)
     except (OSError, ValueError) as error:
-        raise NotStarted(f"{failure} ({error}).") from error
+        msg = f"{failure} ({error})."
+        raise NotStartedError(msg) from error
     if completed.returncode != 0:
-        raise InstallError(f"{failure} (exit {completed.returncode}).")
+        msg = f"{failure} (exit {completed.returncode})."
+        raise InstallError(msg)
     return completed.stdout
 
 
 def find_programs(
     record: Path,
 ) -> tuple[dict[str, Path], list[tuple[str, Path]]]:
-    """Locate git, node, npm and uv. -> ({name: absolute path}, [(name, recorded path)] of programs that are gone).
+    """Locate git, Node.js, npm and uv for this checkout.
 
-    uv and node are taken where install.py recorded them, since that is what the server uses
-    when a desktop MCP client starts it without the shell PATH; PATH serves otherwise.
+    Returns:
+        Available executables and obsolete recorded paths.
+
+    Raises:
+        InstallError: A required program cannot be found.
+
     """
     recorded = runtime.installed_tools(record)
-    programs, gone = {}, []
+    programs: dict[str, Path] = {}
+    gone: list[tuple[str, Path]] = []
     for name in PROGRAMS:
         found = runtime.tool_path(name, record)
         if found is None:
-            raise InstallError(
+            msg = (
                 f"Required command '{name}' was not found in PATH. "
                 "See docs/setup.md, then open a new terminal window."
             )
-        programs[name] = Path(os.path.abspath(found))
+            raise InstallError(msg)
+        programs[name] = Path(found).absolute()
         if (
             name in RECORDED
             and name in recorded
@@ -147,7 +186,7 @@ def find_programs(
 def write_record(
     record: Path, model_commit: str, tools: dict[str, Path]
 ) -> None:
-    """Remember the programs started at run time: {name: absolute path} of uv and node."""
+    """Record absolute paths to uv and node for later runs."""
     document = {
         "model_commit": model_commit,
         "tools": {name: str(path) for name, path in tools.items()},
@@ -156,7 +195,12 @@ def write_record(
 
 
 def remove_staging(staging: Path, project: Path) -> bool:
-    """Delete an incomplete clone. Only a real folder directly inside the project is removed. -> whether it was."""
+    """Remove an incomplete clone directly under the project.
+
+    Returns:
+        Whether a real staging directory was removed.
+
+    """
     try:
         if (
             staging.is_symlink()
@@ -164,7 +208,7 @@ def remove_staging(staging: Path, project: Path) -> bool:
             or not staging.is_dir()
         ):
             return False
-        if not os.path.samefile(staging.parent, project):
+        if not Path(staging.parent).samefile(project):
             return False
         shutil.rmtree(staging, onexc=make_writable)
     except OSError:
@@ -172,14 +216,21 @@ def remove_staging(staging: Path, project: Path) -> bool:
     return True
 
 
-def make_writable(function, path: str, error: OSError) -> None:
-    """Git keeps its object files read-only; they are made writable and removed."""
-    os.chmod(path, stat.S_IWRITE)
+def make_writable(
+    function: Callable[[str], object], path: str, _error: BaseException
+) -> None:
+    """Make read-only Git objects writable before removal."""
+    Path(path).chmod(stat.S_IWRITE)
     function(path)
 
 
 def clone_model(git: Path, model: Path, commit: str) -> None:
-    """Fetch the pinned checkout through a staging folder; it becomes model/ only when it is complete."""
+    """Publish the pinned model checkout after a successful clone.
+
+    Raises:
+        InstallError: The checkout could not be published.
+
+    """
     staging = model.parent / f".scrawler-model-{secrets.token_hex(16)}"
     try:
         step(
@@ -193,22 +244,34 @@ def clone_model(git: Path, model: Path, commit: str) -> None:
         try:
             staging.rename(model)
         except OSError as error:
-            raise InstallError(
-                f"Could not publish Scrawler-open at '{model}' ({error.strerror or error})."
-            ) from error
+            msg = (
+                f"Could not publish Scrawler-open at '{model}' "
+                f"({error.strerror or error})."
+            )
+            raise InstallError(msg) from error
     finally:
         if not remove_staging(staging, model.parent) and staging.exists():
             say(f"WARNING: '{staging}' was left behind. Remove it yourself.")
 
 
-def local_python(environment: Path, uv: Path, check_only: bool) -> Path:
-    """The interpreter of the Python 3.12 environment at the folder, created unless only checking."""
+def local_python(environment: Path, uv: Path, *, check_only: bool) -> Path:
+    """Find or create a Python 3.12 virtual environment.
+
+    Returns:
+        The verified interpreter path.
+
+    Raises:
+        InstallError: The environment is missing or unusable.
+
+    """
     python = runtime.environment_python(environment)
     if not environment.exists():
         if check_only:
-            raise InstallError(
-                f"Python environment is missing at '{environment}'. Run install.py."
+            msg = (
+                f"Python environment is missing at '{environment}'. Run "
+                "install.py."
             )
+            raise InstallError(msg)
         step(
             [uv, "venv", "--python", "3.12", "--managed-python", environment],
             f"Could not create the Python 3.12 environment at '{environment}'",
@@ -221,15 +284,25 @@ def local_python(environment: Path, uv: Path, check_only: bool) -> Path:
         CHECK_VENV,
         environment,
     ]):
-        raise InstallError(
-            f"The existing path '{environment}' is not a usable Python 3.12 virtual environment. "
+        msg = (
+            f"The existing path '{environment}' is not a usable Python 3.12 "
+            "virtual environment. "
             "Move it aside and rerun install.py."
         )
+        raise InstallError(msg)
     return python
 
 
-def torch_build(model_python: Path) -> dict:
-    """Version, CUDA build and accelerators of the installed PyTorch, read from its probe as JSON."""
+def torch_build(model_python: str | Path) -> dict[str, object]:
+    """Query the installed PyTorch build.
+
+    Returns:
+        Version and accelerator details.
+
+    Raises:
+        InstallError: The probe did not return valid build information.
+
+    """
     text = output(
         [model_python, "-I", "-B", "-c", TORCH_BUILD],
         "Could not load Scrawler-open Python dependencies. See docs/setup.md",
@@ -240,21 +313,34 @@ def torch_build(model_python: Path) -> dict:
             key: json.loads(text.strip().splitlines()[-1])[key] for key in keys
         }
     except (IndexError, KeyError, TypeError, ValueError) as error:
-        raise InstallError(
-            f"Could not read the PyTorch build information. See docs/setup.md ({error})."
-        ) from error
+        msg = (
+            "Could not read the PyTorch build information. See "
+            f"docs/setup.md ({error})."
+        )
+        raise InstallError(msg) from error
 
 
 def parse_missing_weights(text: str) -> list[str]:
-    """The weight files a check reported, one path per line; blank lines carry none."""
+    """Split a weight probe into file names.
+
+    Returns:
+        Nonempty paths in probe order.
+
+    """
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 def missing_weights(
-    model_python: Path, downloader: Path, failure: str
+    model_python: str | Path, downloader: Path, failure: str
 ) -> list[str]:
-    """Paths of the required weight files that are missing or empty."""
-    # -X utf8 keeps the printed paths readable on any platform code page.
+    """Check the upstream weight manifest.
+
+    Returns:
+        Missing and empty files.
+
+    """
+    # -X utf8 keeps the printed paths readable on any platform code
+    # page.
     command = [
         model_python,
         "-I",
@@ -268,19 +354,25 @@ def missing_weights(
     return parse_missing_weights(output(command, failure))
 
 
-def download_environment(environ: dict) -> dict | None:
-    """The environment of the weights download; None inherits the current one.
+def download_environment(environ: Mapping[str, str]) -> dict[str, str] | None:
+    """Disable Xet unless the caller configured it.
 
-    The public weights are available over HTTPS, including on networks that stall Xet transfers,
-    so Xet is off unless the user set the variable.
+    Returns:
+        An environment override or None to inherit the current one.
+
     """
     if XET in environ:
         return None
     return {**environ, XET: "1"}
 
 
-def mathjax_check(node: Path, mathjax: Path) -> list:
-    """The node command that loads the MathJax installed in the folder."""
+def mathjax_check(node: Path, mathjax: Path) -> list[str | Path]:
+    """Prepare a local MathJax import probe.
+
+    Returns:
+        Node.js arguments for the installed module.
+
+    """
     return [
         node,
         "-e",
@@ -289,26 +381,54 @@ def mathjax_check(node: Path, mathjax: Path) -> list:
     ]
 
 
-def batch_fallback(command: list, node: Path) -> list | None:
-    """The same npm call as `node npm-cli.js ...` when npm is a Windows .cmd shim, else None.
+def batch_fallback(command: process.Command, node: Path) -> list[str] | None:
+    """Handle Windows npm shims that reject command arguments.
 
-    CPython may refuse to start a batch file that is given arguments.
+    Returns:
+        A direct Node.js command or None if unavailable.
+
     """
     program = Path(os.fspath(command[0]))
-    if program.suffix.lower() not in (".cmd", ".bat"):
+    if program.suffix.lower() not in {".cmd", ".bat"}:
         return None
     script = program.parent / "node_modules/npm/bin/npm-cli.js"
     return (
-        [str(node), str(script), *map(os.fspath, command[1:])]
+        [str(node), str(script), *map(str, command[1:])]
         if script.is_file()
         else None
     )
 
 
+class _Client(TypedDict):
+    command: str
+    args: list[str]
+    working_directory: str
+
+
+class _Installation(TypedDict):
+    status: str
+    model_commit: str
+    weights_terms: str
+    torch_version: object
+    cuda_available: object
+    cuda_build: object
+    mps_available: object
+    tools: dict[str, str]
+    mcp: _Client
+
+
 def result_document(
-    build: dict, tools: dict[str, Path], mcp_python: Path, server: Path
-) -> dict:
-    """The JSON result: what is installed and how the MCP server is started."""
+    build: Mapping[str, object],
+    tools: dict[str, Path],
+    mcp_python: Path,
+    server: Path,
+) -> _Installation:
+    """Collect installation details for the MCP client.
+
+    Returns:
+        The JSON-compatible installation record.
+
+    """
     return {
         "status": "ready",
         "model_commit": MODEL_COMMIT,
@@ -326,64 +446,60 @@ def result_document(
     }
 
 
-def summary(result: dict) -> str:
-    """The same result for a person: the PyTorch build, the weight terms and the command to register."""
+def summary(result: _Installation) -> str:
+    """Format installation and MCP registration instructions.
+
+    Returns:
+        A terminal summary including the weight terms.
+
+    """
     mcp = result["mcp"]
     return "\n".join([
-        f"Scrawler is ready. PyTorch {result['torch_version']}, CUDA available {result['cuda_available']}, "
-        f"MPS available {result['mps_available']}.",
+        (
+            f"Scrawler is ready. PyTorch {result['torch_version']}, CUDA "
+            f"available {result['cuda_available']}, "
+            f"MPS available {result['mps_available']}."
+        ),
         f"Scrawler-open weight terms: {result['weights_terms']}",
-        "Register a local stdio MCP server in your MCP client using this command:",
+        (
+            "Register a local stdio MCP server in your MCP client using "
+            "this command:"
+        ),
         f'"{mcp["command"]}" "{mcp["args"][0]}"',
     ])
 
 
-def install(args: argparse.Namespace) -> dict:
-    """Every installation step in order. -> the result document."""
-    tools_folder, root = runtime.ROOT / "tools/scrawler", runtime.ROOT
-    server, model, record = (
-        tools_folder / "mcp_server.py",
-        root / "model",
-        runtime.INSTALL_RECORD,
-    )
-    model_venv, mcp_venv = model / ".venv", tools_folder / "mcp/.venv"
-    if not server.is_file():
-        raise InstallError(
-            f"MCP server is missing at '{server}'. Use a complete checkout of the Scrawler pipeline."
-        )
-    programs, gone = find_programs(record)
-    for name, path in gone:
-        advice = (
-            f"Run install.py to update '{record}'."
-            if args.check_only
-            else f"'{programs[name]}' from PATH is used and recorded instead."
-        )
-        say(f"WARNING: the recorded {name} at '{path}' is gone. {advice}")
-    git, node, npm, uv = (programs[name] for name in PROGRAMS)
-
+def _checkout(model: Path, git: Path, args: argparse.Namespace) -> None:
     if not model.exists():
         if args.check_only:
-            raise InstallError(
-                f"Scrawler-open is missing at '{model}'. Run install.py."
-            )
+            msg = f"Scrawler-open is missing at '{model}'. Run install.py."
+            raise InstallError(msg)
         clone_model(git, model, MODEL_COMMIT)
     if not (model / ".git").exists():
-        raise InstallError(
+        msg = (
             f"Expected a Scrawler-open checkout at '{model}'. "
             "Move the existing path aside before installing."
         )
+        raise InstallError(msg)
     installed = output(
         [git, "-C", model, "rev-parse", "--verify", "HEAD"],
         f"Could not read the Scrawler-open version at '{model}'",
     ).strip()
     if installed != MODEL_COMMIT:
-        raise InstallError(
-            f"Scrawler-open at '{model}' is at {installed}. Expected {MODEL_COMMIT}. "
-            "Move the existing checkout aside or select the expected commit yourself."
+        msg = (
+            f"Scrawler-open at '{model}' is at {installed}. Expected "
+            f"{MODEL_COMMIT}. "
+            "Move the existing checkout aside or select the expected commit "
+            "yourself."
         )
+        raise InstallError(msg)
 
-    model_python = local_python(model_venv, uv, args.check_only)
-    mcp_python = local_python(mcp_venv, uv, args.check_only)
+
+def _install_model(
+    model: Path, model_python: Path, uv: Path, args: argparse.Namespace
+) -> dict[str, object]:
+    model_venv = model / ".venv"
+    root = runtime.ROOT
     if not args.check_only and not succeeded([
         model_python,
         "-I",
@@ -409,18 +525,27 @@ def install(args: argparse.Namespace) -> dict:
         )
     build = torch_build(model_python)
     if args.torch_backend == "cpu" and build["cuda_build"]:
-        raise InstallError(
-            f"The existing model environment uses a CUDA build of PyTorch. For a CPU-only build, "
+        msg = (
+            "The existing model environment uses a CUDA build of PyTorch. "
+            "For a CPU-only build, "
             f"move '{model_venv}' aside and rerun with --torch-backend cpu."
         )
+        raise InstallError(msg)
 
+    return build
+
+
+def _weights(
+    model: Path, model_python: Path, args: argparse.Namespace
+) -> None:
     downloader = model / "download_weights.py"
     missing = missing_weights(
         model_python, downloader, "Could not check Scrawler-open weight files"
     )
     if missing and not args.check_only:
         say(
-            f"Downloading noncommercial Scrawler-open weights. Terms: {WEIGHTS_URL}"
+            "Downloading noncommercial Scrawler-open weights. Terms: "
+            f"{WEIGHTS_URL}"
         )
         step(
             [model_python, "-B", "-X", "utf8", downloader, "--site"],
@@ -433,17 +558,23 @@ def install(args: argparse.Namespace) -> dict:
             "Could not check downloaded Scrawler-open weight files",
         )
     if missing:
-        raise InstallError(
-            f"Required weight files are missing or empty: {', '.join(missing)}. "
+        msg = (
+            "Required weight files are missing or empty: "
+            f"{', '.join(missing)}. "
             "Run install.py to download them."
         )
+        raise InstallError(msg)
 
+
+def _mathjax(
+    model: Path, node: Path, npm: Path, args: argparse.Namespace
+) -> None:
     mathjax = model / "tools/mathjax"
     check = mathjax_check(node, mathjax)
     if not args.check_only and not succeeded(check):
         try:
             step([npm, "--prefix", mathjax, "ci"], "Could not install MathJax")
-        except NotStarted:
+        except NotStartedError:
             alternative = batch_fallback(
                 [npm, "--prefix", mathjax, "ci"], node
             )
@@ -452,6 +583,51 @@ def install(args: argparse.Namespace) -> dict:
             step(alternative, "Could not install MathJax")
     output(check, "MathJax is unavailable. Run install.py to install it")
 
+
+def _programs(record: Path, args: argparse.Namespace) -> dict[str, Path]:
+    programs, gone = find_programs(record)
+    for name, path in gone:
+        advice = (
+            f"Run install.py to update '{record}'."
+            if args.check_only
+            else f"'{programs[name]}' from PATH is used and recorded instead."
+        )
+        say(f"WARNING: the recorded {name} at '{path}' is gone. {advice}")
+    return programs
+
+
+def install(args: argparse.Namespace) -> _Installation:
+    """Install or verify the model, dependencies and MCP server.
+
+    Returns:
+        The verified environment and client settings.
+
+    Raises:
+        InstallError: A required component is missing or incompatible.
+
+    """
+    tools_folder, root = runtime.ROOT / "tools/scrawler", runtime.ROOT
+    server, model, record = (
+        tools_folder / "mcp_server.py",
+        root / "model",
+        runtime.INSTALL_RECORD,
+    )
+    model_venv, mcp_venv = model / ".venv", tools_folder / "mcp/.venv"
+    if not server.is_file():
+        msg = (
+            f"MCP server is missing at '{server}'. Use a complete checkout "
+            "of the Scrawler pipeline."
+        )
+        raise InstallError(msg)
+    programs = _programs(record, args)
+    uv = programs["uv"]
+
+    _checkout(model, programs["git"], args)
+    model_python = local_python(model_venv, uv, check_only=args.check_only)
+    mcp_python = local_python(mcp_venv, uv, check_only=args.check_only)
+    build = _install_model(model, model_python, uv, args)
+    _weights(model, model_python, args)
+    _mathjax(model, programs["node"], programs["npm"], args)
     if not args.check_only:
         step(
             [
@@ -471,7 +647,10 @@ def install(args: argparse.Namespace) -> dict:
         )
     output(
         [mcp_python, "-I", "-B", "-c", CHECK_MCP],
-        "Could not load MCP server dependencies. Run install.py to install them",
+        (
+            "Could not load MCP server dependencies. Run install.py to "
+            "install them"
+        ),
     )
 
     tools = {name: programs[name] for name in RECORDED}
@@ -481,7 +660,12 @@ def install(args: argparse.Namespace) -> dict:
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
-    """The documented command line."""
+    """Parse installation options.
+
+    Returns:
+        Backend, verification mode and output format.
+
+    """
     cli = argparse.ArgumentParser(
         prog="install.py",
         description=__doc__,
@@ -497,7 +681,10 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     cli.add_argument(
         "--check-only",
         action="store_true",
-        help="verify the model, Python environments, weights and MathJax without installing",
+        help=(
+            "verify the model, Python environments, weights and MathJax "
+            "without installing"
+        ),
     )
     cli.add_argument(
         "--json",
@@ -508,7 +695,12 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """-> 0 when Scrawler is ready, 1 for an expected error, 130 after Ctrl+C."""
+    """Install Scrawler and print the requested report.
+
+    Returns:
+        Zero on success, 1 on failure or 130 on interruption.
+
+    """
     args = parse_arguments(argv)
     runtime.utf8_streams()
     try:
@@ -517,7 +709,9 @@ def main(argv: list[str] | None = None) -> int:
         return runtime.report(error, 1)
     except KeyboardInterrupt:
         return 130
-    print(json.dumps(result, indent=2) if args.json else summary(result))
+    runtime.write_line(
+        json.dumps(result, indent=2) if args.json else summary(result)
+    )
     return 0
 
 

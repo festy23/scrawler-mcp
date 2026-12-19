@@ -1,4 +1,7 @@
-"""Immutable fragments, lines and space reserved for figures."""
+"""Immutable fragments, lines and space reserved for figures.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 from typing import Annotated, Literal
 
@@ -24,7 +27,12 @@ class Part:
     continuation: tuple[Fragment, ...] = ()
 
     def __post_init__(self) -> None:
-        """Limit continuations to formulas split into several pieces."""
+        """Limit continuations to formulas split into several pieces.
+
+        Raises:
+            ValueError: A continuation is invalid for this fragment.
+
+        """
         if self.continuation and (
             self.kind != "math" or len(self.continuation) == 1
         ):
@@ -58,7 +66,12 @@ class Figure:
     min_height_mm: Annotated[float, Field(ge=0)] = 40.0
 
     def __post_init__(self) -> None:
-        """Check the width and height against the chosen side."""
+        """Check the width and height against the chosen side.
+
+        Raises:
+            ValueError: The reservation cannot fit its designated side.
+
+        """
         if self.side == "full":
             if self.width_pct != FULL_WIDTH:
                 msg = "width_pct must be 100 for side=full"

@@ -1,23 +1,42 @@
-"""Seeded handwritten page layout in millimetres."""
+"""Seeded handwritten page layout in millimetres.
 
-from dataclasses import dataclass
+Copyright 2026 Scrawler MCP contributors.
+"""
+
+from __future__ import annotations
+
 import math
-from random import Random
+from dataclasses import dataclass, field, replace
+from itertools import pairwise
+from typing import TYPE_CHECKING, TypedDict
+
+import numpy as np
 
 from scrawler_mcp.domain.document import (
     Block,
-    Document,
-    LegacyPage,
+    DiagramEnd,
+    DiagramStart,
     LegacyText,
-    Page,
-    PageBlock,
 )
-from scrawler_mcp.domain.ink import InkCache, InkVariant
 from scrawler_mcp.domain.layout import (
     MIN_DENSITY,
     MIN_SIZE_FACTOR,
-    LayoutScale,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from scrawler_mcp.domain.content import Figure, Part, PartKind, Row
+    from scrawler_mcp.domain.document import (
+        Document,
+        LegacyPage,
+        Page,
+        PageBlock,
+    )
+    from scrawler_mcp.domain.ink import InkCache, InkVariant
+    from scrawler_mcp.domain.layout import (
+        LayoutScale,
+    )
 
 PAGE_W, PAGE_H = 210.0, 297.0
 PT_PER_MM = 72 / 25.4
@@ -27,23 +46,105 @@ BASE_SCALE = 0.80 / PT_PER_MM
 FULL_FIGURE_GAP = 1.0
 
 
+type Point = tuple[float, float]
+type Box = tuple[float, float, float, float]
+type Polygon = tuple[Point, ...]
+EPSILON = 1e-7
+MIN_MARGIN = 5
+MAX_MARGIN = 15
+ROTATION_CHANCE = 0.58
+RESCALE_CHANCE = 0.38
+LOOSE_ROW_CHANCE = 0.45
+DENSITY_CHANCE = 0.65
+FLAT_BLOCK_CHANCE = 0.30
+DRIFT_CHANCE = 0.68
+ROW_GAP = 0.24
+
+
+class RowReport(TypedDict):
+    """Geometry of one printed row in the layout report."""
+
+    text: str
+    block: int
+    angle: float
+    indent_mm: float
+    baseline_mm: float
+    bounds_mm: Box
+    polygons: list[Polygon]
+    x_height_mm: float
+    block_density: float
+
+
+class _LayoutRandom:
+    """Keep page geometry reproducible for existing integer seeds.
+
+    The layout consumes 53-bit fractions and two-bit direction draws.
+    Rejecting 2 and 3 keeps later draws aligned with older reports.
+    """
+
+    def __init__(self, seed: int) -> None:
+        """Seed MT19937 with least-significant 32-bit words first."""
+        value = abs(seed)
+        words = [
+            (value >> shift) & 0xFFFFFFFF
+            for shift in range(0, value.bit_length() or 1, 32)
+        ]
+        self.engine = np.random.RandomState(words)
+
+    def random(self) -> float:
+        return float(self.engine.random_sample())
+
+    def uniform(self, low: float, high: float) -> float:
+        return low + (high - low) * self.random()
+
+    def direction(self) -> int:
+        choices = (-1, 1)
+        while True:
+            index = int(self.engine.randint(0, 1 << 32, dtype=np.uint32)) >> 30
+            if index < len(choices):
+                return choices[index]
+
+    def space(self, ink: Ink) -> float:
+        return self.uniform(0.85, 1.25) * 1.45 * ink.space
+
+    def indent(self) -> float:
+        roll = self.random()
+        small = 0.28
+        large = 0.68
+        if roll < small:
+            return self.uniform(0, 2.5)
+        if roll < large:
+            return self.uniform(10, 20)
+        return self.uniform(2.5, 10)
+
+
 class FitError(ValueError):
-    pass
+    """The selected page settings leave too little room for ink."""
 
 
 @dataclass(frozen=True)
 class Ink:
+    """A cached fragment with its spacing and possible breaks."""
+
     text: str
     item: InkVariant
     space: float
     continuation: tuple[str, ...] = ()
 
-    def width(self, scale):
+    def width(self, scale: float) -> float:
+        """Scale the stored fragment width.
+
+        Returns:
+            The width in millimetres.
+
+        """
         return self.item.width * scale
 
 
 @dataclass(frozen=True)
 class Positioned:
+    """A transformed fragment and its page coordinates."""
+
     ink: Ink
     scale: float
     x: float
@@ -53,12 +154,24 @@ class Positioned:
     box: tuple[float, float, float, float]
 
 
-def bounds(polygon):
-    xs, ys = zip(*polygon)
+def bounds(polygon: Polygon) -> Box:
+    """Find the rectangle enclosing a polygon.
+
+    Returns:
+        The minimum and maximum horizontal and vertical coordinates.
+
+    """
+    xs, ys = zip(*polygon, strict=True)
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def enters_diagram(box, diagram, bottom_gap=0):
+def enters_diagram(box: Box, diagram: Box, bottom_gap: float = 0) -> bool:
+    """Check a fragment against a reserved area and clearance.
+
+    Returns:
+        Whether the fragment intrudes on the diagram.
+
+    """
     x0, y0, x1, y1 = box
     dx0, dy0, dx1, dy1 = diagram
     return (
@@ -70,7 +183,16 @@ def enters_diagram(box, diagram, bottom_gap=0):
     )
 
 
-def position(ink, scale, x, y, angle, distance):
+def position(
+    ink: Ink, scale: float, origin: Point, angle: float, distance: float
+) -> Positioned:
+    """Rotate a fragment around the row origin.
+
+    Returns:
+        The transformed stroke, polygon and bounds.
+
+    """
+    x, y = origin
     rad = math.radians(angle)
     cosine, sine = math.cos(rad), math.sin(rad)
     shift = -ink.item.baseline * scale
@@ -96,19 +218,35 @@ def position(ink, scale, x, y, angle, distance):
     )
 
 
-def vertical_band_at(polygon, x):
+def vertical_band_at(polygon: Polygon, x: float) -> Point:
+    """Intersect the polygon with a vertical line.
+
+    Returns:
+        The top and bottom at the given horizontal coordinate.
+
+    """
     values = []
-    for (ax, ay), (bx, by) in zip(polygon, (*polygon[1:], polygon[0])):
-        if min(ax, bx) - 1e-7 <= x <= max(ax, bx) + 1e-7:
-            if abs(bx - ax) < 1e-7:
+    for (ax, ay), (bx, by) in pairwise((*polygon, polygon[0])):
+        if min(ax, bx) - EPSILON <= x <= max(ax, bx) + EPSILON:
+            if abs(bx - ax) < EPSILON:
                 values.extend((ay, by))
             else:
                 values.append(ay + (by - ay) * ((x - ax) / (bx - ax)))
     return min(values), max(values)
 
 
-def vertical_clearance(above, below, left=None, right=None):
-    """Smallest vertical gap over the shared x coordinates."""
+def vertical_clearance(
+    above: Polygon,
+    below: Polygon,
+    left: float | None = None,
+    right: float | None = None,
+) -> float:
+    """Measure the smallest vertical gap over shared columns.
+
+    Returns:
+        The gap or infinity for disjoint horizontal ranges.
+
+    """
     if left is None or right is None:
         ax0, _, ax1, _ = bounds(above)
         bx0, _, bx1, _ = bounds(below)
@@ -126,41 +264,204 @@ def vertical_clearance(above, below, left=None, right=None):
     )
 
 
+type Placement = tuple[list[Positioned], Box, float, float, float, float]
+
+
+@dataclass(frozen=True)
+class _RowTarget:
+    index: int
+    angle: float
+    desired_x: float
+    start_y: float
+    state: dict[str, object]
+
+
+@dataclass
+class _Line:
+    items: list[Ink] = field(default_factory=list)
+    distances: list[float] = field(default_factory=list)
+    width: float = 0.0
+
+    def append(self, ink: Ink, space: float, scale: float) -> None:
+        self.items.append(ink)
+        self.distances.append(self.width + space)
+        self.width += space + ink.width(scale)
+
+    def prefix(self, count: int) -> _Line:
+        return _Line(self.items[:count], self.distances[:count])
+
+    def render(
+        self, scale: float, angle: float, origin: Point, ratio: float
+    ) -> list[Positioned]:
+        return [
+            position(ink, scale, origin, angle, distance * ratio)
+            for ink, distance in zip(self.items, self.distances, strict=True)
+        ]
+
+
+@dataclass
+class _BlockFlow:
+    page: PageLayout
+    block_index: int
+    angle: float
+    indent: float
+    start: float
+    previous_top: float
+    baseline: float | None = None
+    index: int = 0
+    line: _Line = field(default_factory=_Line)
+    pending: Figure | None = None
+
+    def split_first(self) -> None:
+        first = self.line.items[0]
+        if not first.continuation:
+            msg = f"Too wide alongside figure: {first.text}"
+            raise FitError(msg)
+        fragments = self.page.split_ink(first)
+        steps = [0.0]
+        for fragment, following in pairwise(fragments):
+            gap = self.page.rng.space(following)
+            steps.append(steps[-1] + fragment.width(self.page.scale) + gap)
+        extra = (
+            steps[-1]
+            + fragments[-1].width(self.page.scale)
+            - first.width(self.page.scale)
+        )
+        self.line.items = [*fragments, *self.line.items[1:]]
+        self.line.distances = [
+            *steps,
+            *(offset + extra for offset in self.line.distances[1:]),
+        ]
+
+    def flush(self, *, one: bool = False) -> None:
+        while self.line.items:
+            placed = self.page.row(self.line, self, self.indent)
+            if placed is None:
+                self.split_first()
+                continue
+            self.baseline, self.previous_top, count = placed
+            self.index += 1
+            rest = self.line.distances[count:]
+            items = self.line.items[count:]
+            distances = [offset - rest[0] for offset in rest]
+            width = (
+                distances[-1] + items[-1].width(self.page.scale)
+                if items
+                else 0.0
+            )
+            self.line = _Line(items, distances, width)
+            if one:
+                return
+
+    def number(self, row: Row) -> None:
+        self.flush()
+        line = _Line()
+        for ink in self.page.pieces(row.parts):
+            gap = self.page.rng.space(ink) if line.items else 0.0
+            line.append(ink, gap, self.page.scale)
+        if not line.items:
+            return
+        placed = self.page.row(line, self, min(self.indent, 4))
+        if placed is None or placed[2] != len(line.items):
+            msg = (
+                "Task number is too wide alongside figure: "
+                f"{line.items[0].text}"
+            )
+            raise FitError(msg)
+        self.baseline, self.previous_top, _ = placed
+        self.index += 1
+        if self.pending is not None:
+            number_bottom = self.page.rows[-1]["bounds_mm"][3]
+            bottom = self.page.open_figure(
+                self.pending, number_bottom + DIAGRAM_CLEARANCE
+            )
+            if self.pending.side == "full":
+                self.start = bottom + FULL_FIGURE_GAP
+                self.baseline = None
+                self.previous_top = self.start
+            self.pending = None
+
+    def add(self, row: Row) -> None:
+        if row.number:
+            self.number(row)
+            return
+        joined_row = bool(self.line.items)
+        for ink in self.page.pieces(row.parts):
+            gap = self.page.rng.space(ink) if self.line.items else 0.0
+            if joined_row:
+                gap = max(gap, 4.5)
+                joined_row = False
+            width = ink.width(self.page.scale)
+            while (
+                self.line.items
+                and (self.line.width + gap + width) * 1.02 + 1.1
+                > self.page.right - self.page.left
+            ):
+                self.flush(one=True)
+            self.line.append(
+                ink, gap if self.line.items else 0.0, self.page.scale
+            )
+
+
 class PageLayout:
+    """Place consecutive blocks within the margins of one A4 page."""
+
     def __init__(
-        self, cache: InkCache, page_number, seed, margin, scale, density
-    ):
+        self,
+        cache: InkCache,
+        page_number: int,
+        seed: int,
+        margin: float,
+        metrics: Point,
+    ) -> None:
+        """Set up the page margins, scale and reproducible spacing."""
+        scale, density = metrics
         self.cache = cache
         self.seed = seed * 1009 + page_number * 917
-        self.rng = Random(self.seed)
-        self.occurrences = {}
+        self.rng = _LayoutRandom(self.seed)
+        self.occurrences: dict[tuple[PartKind, str], int] = {}
         self.margin = margin
         self.scale = scale
         self.density = density
         self.block_density = density
-        self.rows = []
-        self.legacy_diagrams = []
-        self.figures = {}
-        self.active = None
-        self.ink = []
+        self.rows: list[RowReport] = []
+        self.legacy_diagrams: list[Box] = []
+        self.figures: dict[str, Box] = {}
+        self.active: Box | None = None
+        self.ink: list[Positioned] = []
         self.bottom = margin
-        self.last_kind = None
+        self.last_kind: str | None = None
 
     @property
-    def left(self):
+    def left(self) -> float:
+        """The first usable horizontal coordinate."""
         return self.margin
 
     @property
-    def right(self):
+    def right(self) -> float:
+        """The right edge after reserving any active diagram."""
         if self.active:
             return self.active[0] - DIAGRAM_CLEARANCE
         return PAGE_W - self.margin
 
     @property
-    def diagrams(self):
+    def diagrams(self) -> list[Box]:
+        """All legacy and marked figure rectangles."""
         return self.legacy_diagrams + list(self.figures.values())
 
-    def ink_for(self, kind, text, space=1, continuation=()):
+    def ink_for(
+        self,
+        kind: PartKind,
+        text: str,
+        space: float = 1,
+        continuation: tuple[str, ...] = (),
+    ) -> Ink:
+        """Select a variant in occurrence order.
+
+        Returns:
+            A fragment with its spacing and possible continuations.
+
+        """
         key = (kind, text)
         count = self.occurrences.get(key, 0)
         self.occurrences[key] = count + 1
@@ -168,13 +469,28 @@ class PageLayout:
             text, self.cache.variant(kind, text, count), space, continuation
         )
 
-    def split_ink(self, ink):
+    def split_ink(self, ink: Ink) -> list[Ink]:
+        """Split a formula at permitted continuation points.
+
+        Returns:
+            The individual cached fragments.
+
+        """
         return [
             self.ink_for("math", text, ink.space if i == 0 else 1)
             for i, text in enumerate(ink.continuation)
         ]
 
-    def pieces(self, parts):
+    def pieces(self, parts: tuple[Part, ...]) -> Iterator[Ink]:
+        """Fit fragments or split long equations at the page width.
+
+        Yields:
+            Drawable fragments in source order.
+
+        Raises:
+            FitError: A fragment cannot fit even after splitting.
+
+        """
         for part in parts:
             ink = self.ink_for(
                 part.kind, part.text, part.space, part.continuation
@@ -185,14 +501,20 @@ class PageLayout:
             elif part.continuation:
                 for candidate in self.split_ink(ink):
                     if candidate.width(self.scale * 1.02) > width:
-                        raise FitError(
-                            f"Too wide at this size: {candidate.text}"
-                        )
+                        msg = f"Too wide at this size: {candidate.text}"
+                        raise FitError(msg)
                     yield candidate
             else:
-                raise FitError(f"Too wide at this size: {part.text}")
+                msg = f"Too wide at this size: {part.text}"
+                raise FitError(msg)
 
-    def figure_geometry(self, figure):
+    def figure_geometry(self, figure: Figure) -> Point:
+        """Measure the figure width from its placement rule.
+
+        Returns:
+            Left and right edges in millimetres.
+
+        """
         if figure.side == "full":
             return self.margin, PAGE_W - self.margin
         working = PAGE_W - 2 * self.margin
@@ -205,14 +527,20 @@ class PageLayout:
             x1 = x0 + width
         return x0, x1
 
-    def check_figure(self, figure, box):
+    def check_figure(self, figure: Figure, box: Box) -> None:
+        """Check page bounds and existing figure reservations.
+
+        Raises:
+            FitError: The proposed figure exceeds or overlaps a
+                reservation.
+
+        """
         x0, top, x1, bottom = box
         if bottom <= top:
             return
-        if bottom > PAGE_H - self.margin + 1e-7:
-            raise FitError(
-                f"Reserved figure {figure.id!r} does not fit on this page."
-            )
+        if bottom > PAGE_H - self.margin + EPSILON:
+            msg = f"Reserved figure {figure.id!r} does not fit on this page."
+            raise FitError(msg)
         for other_id, (
             other_x0,
             other_top,
@@ -223,16 +551,27 @@ class PageLayout:
                 continue
             width = min(x1, other_x1) - max(x0, other_x0)
             height = min(bottom, other_bottom) - max(top, other_top)
-            if width > 1e-7 and height > 1e-7:
-                raise FitError(
+            if width > EPSILON and height > EPSILON:
+                msg = (
                     f"Reserved figures {other_id!r} and {figure.id!r} overlap."
                 )
+                raise FitError(msg)
 
-    def open_figure(self, figure, top):
+    def open_figure(self, figure: Figure, top: float) -> float:
+        """Reserve space before placing the anchored text.
+
+        Returns:
+            The lower edge of the reserved area.
+
+        Raises:
+            FitError: A full-width reservation has no height.
+
+        """
         x0, x1 = self.figure_geometry(figure)
         if figure.side == "full":
-            # A full-width reservation occupies its own band, including when
-            # the preceding text ended above the bottom of a side figure.
+            # A full-width reservation occupies its own band, including
+            # when the preceding text ended above the bottom of a side
+            # figure.
             top = max(
                 top,
                 max((diagram[3] for diagram in self.diagrams), default=top),
@@ -243,7 +582,8 @@ class PageLayout:
                 else figure.height_mm
             )
             if height <= 0:
-                raise FitError("A full-width figure needs a positive height.")
+                msg = "A full-width figure needs a positive height."
+                raise FitError(msg)
         elif figure.height_mm is None:
             height = figure.min_height_mm
         else:
@@ -251,7 +591,8 @@ class PageLayout:
         bottom = top + height
         self.check_figure(figure, (x0, top, x1, bottom))
         if figure.side != "full" and figure.height_mm is None:
-            # During the anchor block the automatic area follows its last row.
+            # During the anchor block the automatic area follows its
+            # last row.
             bottom = PAGE_H - self.margin
         self.figures[figure.id] = (x0, top, x1, bottom)
         if figure.side == "full":
@@ -259,64 +600,70 @@ class PageLayout:
         return bottom
 
     def place_row(
-        self,
-        items,
-        distances,
-        row_index,
-        angle,
-        desired_x,
-        start_y,
-        left,
-        right,
-    ):
+        self, line: _Line, target: _RowTarget, limits: Point
+    ) -> Placement | None:
+        """Fit and position one row within horizontal limits.
+
+        Returns:
+            A complete placement or None when the row is too wide.
+
+        """
+        left, right = limits
+        angle = target.angle
         rotation = (
             self.rng.uniform(-1, 1)
-            if row_index and self.rng.random() < 0.58
+            if target.index and self.rng.random() < ROTATION_CHANCE
             else 0
         )
         angle = min(3.0, max(-3.0, angle + rotation))
         scale = self.scale * (
-            self.rng.uniform(0.96, 1.03) if self.rng.random() < 0.38 else 1
+            self.rng.uniform(0.96, 1.03)
+            if self.rng.random() < RESCALE_CHANCE
+            else 1
         )
-        # Distances were measured at the block's base scale; keep the row's own
-        # spacing in proportion when the whole row is scaled up or down.
         ratio = scale / self.scale
-        distances = [distance * ratio for distance in distances]
-        draft = [
-            position(ink, scale, 0, 0, angle, distance)
-            for ink, distance in zip(items, distances)
-        ]
+        draft = line.render(scale, angle, (0, 0), ratio)
         x0 = min(p.box[0] for p in draft)
         x1 = max(p.box[2] for p in draft)
         if x1 - x0 > right - left:
             angle = 0
-            draft = [
-                position(ink, scale, 0, 0, angle, distance)
-                for ink, distance in zip(items, distances)
-            ]
+            draft = line.render(scale, angle, (0, 0), ratio)
             x0, _, x1, _ = bounds(
                 tuple(pt for piece in draft for pt in piece.polygon)
             )
         if x1 - x0 > right - left + 0.001:
             return None
-        x = max(left - x0, min(right - x1, desired_x))
-        provisional = [
-            position(ink, scale, x, 0, angle, distance)
-            for ink, distance in zip(items, distances)
-        ]
+        x = max(left - x0, min(right - x1, target.desired_x))
+        provisional = line.render(scale, angle, (x, 0), ratio)
+        y = self.clear_baseline(provisional, target.start_y)
+        ink = line.render(scale, angle, (x, y), ratio)
+        box = bounds(tuple(pt for piece in ink for pt in piece.polygon))
+        return ink, box, angle, scale, x, y
+
+    def clear_baseline(
+        self, provisional: list[Positioned], start_y: float
+    ) -> float:
+        """Move the row down until it clears earlier strokes.
+
+        Returns:
+            The adjusted baseline.
+
+        """
         y = start_y - min(p.box[1] for p in provisional)
-        # Vary line spacing by roughly 10–20% on part of the rows, not on every
-        # row, and keep the rest close to the block's own rhythm.
-        if self.rng.random() < 0.45:
+        # Vary line spacing by roughly 10-20% on part of the rows, not
+        # on every row, and keep the rest close to the block's own
+        # rhythm.
+        if self.rng.random() < LOOSE_ROW_CHANCE:
             gap = self.block_density * self.rng.uniform(1.06, 1.20)
         else:
             gap = self.block_density * self.rng.uniform(0.97, 1.04)
         near = [p for p in self.ink if p.box[3] >= start_y - 24]
         for prev in near:
             for candidate in provisional:
-                # Most pieces are either side by side or already separated
-                # vertically. Their boxes can rule out a collision without
-                # finding the precise edges of both rotated polygons.
+                # Most pieces are either side by side or already
+                # separated vertically. Their boxes can rule out a
+                # collision without finding the precise edges of both
+                # rotated polygons.
                 if y + candidate.box[1] - prev.box[3] >= gap:
                     continue
                 left = max(prev.box[0], candidate.box[0])
@@ -327,18 +674,23 @@ class PageLayout:
                     prev.polygon, candidate.polygon, left, right
                 )
                 y = max(y, gap - clearance)
-        ink = [
-            position(item, scale, x, y, angle, distance)
-            for item, distance in zip(items, distances)
-        ]
-        box = bounds(tuple(pt for piece in ink for pt in piece.polygon))
-        return ink, box, angle, scale, x, y
+        return y
 
-    def record_row(self, placement, block):
+    def record_row(self, placement: Placement, block: int) -> Point:
+        """Append the positioned ink and report its geometry.
+
+        Returns:
+            The new baseline and top edge.
+
+        Raises:
+            FitError: The row extends beyond the bottom margin.
+
+        """
         ink, box, angle, scale, x, y = placement
         self.bottom = max(self.bottom, box[3])
         if self.bottom > PAGE_H - self.margin:
-            raise FitError(f"Page does not fit near: {ink[0].ink.text}")
+            msg = f"Page does not fit near: {ink[0].ink.text}"
+            raise FitError(msg)
         self.ink.extend(ink)
         self.rows.append({
             "text": " ".join(piece.ink.text for piece in ink),
@@ -353,7 +705,7 @@ class PageLayout:
         })
         return y, box[1]
 
-    def block(self, block_index: int, block: PageBlock) -> None:
+    def _diagram(self, block: DiagramStart | DiagramEnd) -> None:
         if block.kind == "diagram_start":
             top = self.bottom + DIAGRAM_CLEARANCE
             x1 = PAGE_W - self.margin
@@ -361,45 +713,18 @@ class PageLayout:
             self.active = (x0, top, x1, top + block.height)
             self.legacy_diagrams.append(self.active)
             if self.active[3] > PAGE_H - self.margin:
-                raise FitError("Reserved diagram does not fit on this page.")
+                msg = "Reserved diagram does not fit on this page."
+                raise FitError(msg)
             return
-        if block.kind == "diagram_end":
-            if self.active is None:
-                raise FitError("Missing diagram opening marker.")
-            self.bottom = max(self.bottom, self.active[3] + DIAGRAM_CLEARANCE)
-            self.active = None
-            self.last_kind = None
-            return
+        if self.active is None:
+            msg = "Missing diagram opening marker."
+            raise FitError(msg)
+        self.bottom = max(self.bottom, self.active[3] + DIAGRAM_CLEARANCE)
+        self.active = None
+        self.last_kind = None
+        return
 
-        self.block_density = self.density
-        if block.kind == "block":
-            # Use a separate seeded stream so the block's spacing does not
-            # disturb the selection of its indent, tilt, or handwriting.
-            spacing_rng = Random(self.seed + (block_index + 1) * 65537)
-            if spacing_rng.random() < 0.65:
-                self.block_density *= spacing_rng.uniform(0.87, 1.13)
-
-        starts_number = (
-            block.starts_number
-            if isinstance(block, Block)
-            else block.kind == "number"
-        )
-        angle = self.rng.uniform(-2.7, 2.7)
-        if self.rng.random() < 0.30:
-            angle *= 0.22
-        roll = self.rng.random()
-        if roll < 0.28:
-            indent = self.rng.uniform(0, 2.5)
-        elif roll < 0.68:
-            indent = self.rng.uniform(10, 20)
-        else:
-            indent = self.rng.uniform(2.5, 10)
-        if self.active:
-            indent = min(indent, 8)
-        if isinstance(block, LegacyText) and block.aside:
-            indent += min(25, (self.right - self.left) * 0.18)
-        if starts_number:
-            indent = min(indent, 8)
+    def _gap(self, block: Block | LegacyText, *, starts_number: bool) -> float:
         if not self.rows and not self.figures:
             block_gap = 0.0
         elif isinstance(block, Block) and block.role == "continuation":
@@ -410,8 +735,34 @@ class PageLayout:
                 block_gap += self.rng.uniform(1.2, 2.8)
             elif self.last_kind == "number":
                 block_gap = 0.0
-        start = self.bottom + block_gap
+        return block_gap
 
+    def _flow(self, block_index: int, block: Block | LegacyText) -> _BlockFlow:
+        self.block_density = self.density
+        if block.kind == "block":
+            # Use a separate seeded stream so the block's spacing does
+            # not disturb the selection of its indent, tilt, or
+            # handwriting.
+            spacing_rng = _LayoutRandom(self.seed + (block_index + 1) * 65537)
+            if spacing_rng.random() < DENSITY_CHANCE:
+                self.block_density *= spacing_rng.uniform(0.87, 1.13)
+
+        starts_number = (
+            block.starts_number
+            if isinstance(block, Block)
+            else block.kind == "number"
+        )
+        angle = self.rng.uniform(-2.7, 2.7)
+        if self.rng.random() < FLAT_BLOCK_CHANCE:
+            angle *= 0.22
+        indent = self.rng.indent()
+        if self.active:
+            indent = min(indent, 8)
+        if isinstance(block, LegacyText) and block.aside:
+            indent += min(25, (self.right - self.left) * 0.18)
+        if starts_number:
+            indent = min(indent, 8)
+        start = self.bottom + self._gap(block, starts_number=starts_number)
         figure = block.figure if isinstance(block, Block) else None
         figure_pending = None
         if figure is not None:
@@ -422,139 +773,30 @@ class PageLayout:
             else:
                 figure_pending = figure
 
-        items, distances = [], []
-        width = 0.0
-        row_index = 0
-        baseline = None
-        previous_top = start
+        return _BlockFlow(
+            self,
+            block_index,
+            angle,
+            indent,
+            start,
+            start,
+            pending=figure_pending,
+        )
 
-        def flush(one=False):
-            nonlocal baseline, previous_top, row_index, items, distances, width
-            while items:
-                placed = self.row(
-                    items,
-                    distances,
-                    block_index,
-                    row_index,
-                    angle,
-                    indent,
-                    start,
-                    baseline,
-                    previous_top,
-                )
-                if placed is None:
-                    if not items[0].continuation:
-                        raise FitError(
-                            f"Too wide alongside figure: {items[0].text}"
-                        )
-                    fragments = self.split_ink(items[0])
-                    steps = [0.0]
-                    for fragment, next_fragment in zip(
-                        fragments, fragments[1:]
-                    ):
-                        gap = (
-                            self.rng.uniform(0.85, 1.25)
-                            * 1.45
-                            * next_fragment.space
-                        )
-                        steps.append(
-                            steps[-1] + fragment.width(self.scale) + gap
-                        )
-                    extra = (
-                        steps[-1]
-                        + fragments[-1].width(self.scale)
-                        - items[0].width(self.scale)
-                    )
-                    items = fragments + items[1:]
-                    distances = steps + [
-                        offset + extra for offset in distances[1:]
-                    ]
-                    continue
-                baseline, previous_top, count = placed
-                row_index += 1
-                items = items[count:]
-                rest = distances[count:]
-                distances = (
-                    [offset - rest[0] for offset in rest] if rest else []
-                )
-                width = (
-                    distances[-1] + items[-1].width(self.scale)
-                    if items
-                    else 0.0
-                )
-                if one:
-                    return
-
+    def block(self, block_index: int, block: PageBlock) -> None:
+        """Place a source block and update its figure reservation."""
+        if isinstance(block, (DiagramStart, DiagramEnd)):
+            self._diagram(block)
+            return
+        flow = self._flow(block_index, block)
         for source_index, row in enumerate(block.rows):
-            if row.break_before:
-                flush()
-            elif source_index and self.active and items:
-                flush()
-            if row.number:
-                flush()
-                number_items, number_distances, number_width = [], [], 0.0
-                for ink in self.pieces(row.parts):
-                    word_space = (
-                        self.rng.uniform(0.85, 1.25) * 1.45 * ink.space
-                        if number_items
-                        else 0.0
-                    )
-                    number_items.append(ink)
-                    number_distances.append(number_width + word_space)
-                    number_width += word_space + ink.width(self.scale)
-                if number_items:
-                    placed = self.row(
-                        number_items,
-                        number_distances,
-                        block_index,
-                        row_index,
-                        angle,
-                        min(indent, 4),
-                        start,
-                        baseline,
-                        previous_top,
-                    )
-                    if placed is None or placed[2] != len(number_items):
-                        raise FitError(
-                            f"Task number is too wide alongside figure: {number_items[0].text}"
-                        )
-                    baseline, previous_top, _ = placed
-                    row_index += 1
-                    if figure_pending is not None:
-                        number_bottom = self.rows[-1]["bounds_mm"][3]
-                        area_bottom = self.open_figure(
-                            figure_pending, number_bottom + DIAGRAM_CLEARANCE
-                        )
-                        if figure_pending.side == "full":
-                            start = area_bottom + FULL_FIGURE_GAP
-                            baseline = None
-                            previous_top = start
-                        figure_pending = None
-                continue
-            joined_row = bool(items)
-            for ink in self.pieces(row.parts):
-                word_space = (
-                    self.rng.uniform(0.85, 1.25) * 1.45 * ink.space
-                    if items
-                    else 0.0
-                )
-                if joined_row:
-                    word_space = max(word_space, 4.5)
-                    joined_row = False
-                candidate_width = ink.width(self.scale)
-                while (
-                    items
-                    and (width + word_space + candidate_width) * 1.02 + 1.1
-                    > self.right - self.left
-                ):
-                    flush(one=True)
-                if not items:
-                    word_space = 0.0
-                items.append(ink)
-                distances.append(width + word_space)
-                width += word_space + candidate_width
-        flush()
-
+            if row.break_before or (
+                source_index and self.active and flow.line.items
+            ):
+                flow.flush()
+            flow.add(row)
+        flow.flush()
+        figure = block.figure if isinstance(block, Block) else None
         if (
             figure is not None
             and figure.side != "full"
@@ -571,14 +813,18 @@ class PageLayout:
         self.last_kind = block.kind
 
     def wrap_row(
-        self, items, distances, index, angle, desired_x, start_y, state
-    ):
+        self, line: _Line, target: _RowTarget
+    ) -> tuple[Placement | None, bool]:
+        """Retry the row beside any intersecting figure.
+
+        Returns:
+            A placement and whether available width was reduced.
+
+        """
         left, right = self.left, self.right
         while left < right:
-            self.rng.setstate(state)
-            placement = self.place_row(
-                items, distances, index, angle, desired_x, start_y, left, right
-            )
+            self.rng.engine.set_state(target.state)
+            placement = self.place_row(line, target, (left, right))
             if placement is None:
                 break
             limits = (left, right)
@@ -597,65 +843,56 @@ class PageLayout:
         return None, False
 
     def recover_row_width(
-        self,
-        items,
-        distances,
-        index,
-        angle,
-        desired_x,
-        start_y,
-        state,
-        placement,
-        count,
-    ):
-        # Shifting to one side can move this row further down when it meets
-        # earlier ink. Try using the wider area below the figure if that
-        # places the row no later than its position beside the figure.
+        self, line: _Line, target: _RowTarget, placement: Placement, count: int
+    ) -> tuple[Placement, int]:
+        """Try a wider row below the figure without losing height.
+
+        Returns:
+            The best placement and number of fitted fragments.
+
+        """
+        start_y = target.start_y
         top = placement[1][1]
         ends = sorted({
             box[3]
             for box in self.figures.values()
-            if start_y < box[3] <= top + 1e-7
+            if start_y < box[3] <= top + EPSILON
         })
         if not ends:
             return placement, count
-        best_state = self.rng.getstate()
-        for length in range(len(items), count - 1, -1):
+        best_state = self.rng.engine.get_state(legacy=False)
+        for length in range(len(line.items), count - 1, -1):
             for bottom in ends:
                 candidate, _ = self.wrap_row(
-                    items[:length],
-                    distances[:length],
-                    index,
-                    angle,
-                    desired_x,
-                    bottom,
-                    state,
+                    line.prefix(length), replace(target, start_y=bottom)
                 )
-                if candidate is not None and candidate[1][1] <= top + 1e-7:
+                if candidate is not None and candidate[1][1] <= top + EPSILON:
                     placement, count = candidate, length
                     top = candidate[1][1]
-                    best_state = self.rng.getstate()
+                    best_state = self.rng.engine.get_state(legacy=False)
             if count == length:
                 break
-        self.rng.setstate(best_state)
+        self.rng.engine.set_state(best_state)
         return placement, count
 
     def row(
-        self,
-        items,
-        distances,
-        block,
-        index,
-        angle,
-        indent,
-        start,
-        baseline,
-        previous_top,
-    ):
-        initial_state = self.rng.getstate()
+        self, line: _Line, flow: _BlockFlow, indent: float
+    ) -> tuple[float, float, int] | None:
+        """Fit the longest available prefix of a row.
+
+        Returns:
+            Baseline, top and count or None when splitting is needed.
+
+        Raises:
+            FitError: The rotated ink exceeds the available width.
+
+        """
+        index, angle, start = flow.index, flow.angle, flow.start
+        previous_top, baseline = flow.previous_top, flow.baseline
+        initial_state = self.rng.engine.get_state(legacy=False)
         shift = (
-            self.rng.choice((-1, 1)) * self.rng.uniform(2, 7)
-            if index and self.rng.random() < 0.68
+            self.rng.direction() * self.rng.uniform(2, 7)
+            if index and self.rng.random() < DRIFT_CHANCE
             else 0
         )
         drift = math.sin(math.radians(angle)) * (previous_top - start)
@@ -665,70 +902,103 @@ class PageLayout:
             if baseline is None
             else max(previous_top + 1.3, baseline - 4)
         )
-        state = self.rng.getstate()
-        # Try the regular row first. Restrict its width only on an intersection,
-        # and reuse its random choices when trying a shorter prefix.
-        for count in range(len(items), 0, -1):
-            prefix, offsets = items[:count], distances[:count]
-            placement, narrowed = self.wrap_row(
-                prefix, offsets, index, angle, desired_x, start_y, state
-            )
+        target = _RowTarget(
+            index,
+            angle,
+            desired_x,
+            start_y,
+            self.rng.engine.get_state(legacy=False),
+        )
+        for count in range(len(line.items), 0, -1):
+            placement, narrowed = self.wrap_row(line.prefix(count), target)
             if placement is None:
                 if not self.figures:
-                    raise FitError(f"Rotated row is too wide: {items[0].text}")
+                    msg = f"Rotated row is too wide: {line.items[0].text}"
+                    raise FitError(msg)
                 continue
-            if narrowed or count < len(items):
-                placement, count = self.recover_row_width(
-                    items,
-                    distances,
-                    index,
-                    angle,
-                    desired_x,
-                    start_y,
-                    state,
-                    placement,
-                    count,
+            if narrowed or count < len(line.items):
+                placement, _ = self.recover_row_width(
+                    line, target, placement, count
                 )
-            return (*self.record_row(placement, block), count)
-        self.rng.setstate(initial_state)
+            return (
+                *self.record_row(placement, flow.block_index),
+                len(placement[0]),
+            )
+        self.rng.engine.set_state(initial_state)
         return None
 
-    def verify(self):
+    def verify(self) -> None:
+        """Check margins, figure reservations and gaps between rows."""
         for piece in self.ink:
             x0, y0, x1, y1 = piece.box
-            assert min(x0, y0, PAGE_W - x1, PAGE_H - y1) >= self.margin - 0.001
+            ensure(
+                min(x0, y0, PAGE_W - x1, PAGE_H - y1) >= self.margin - 0.001,
+                "Drawing outside the page margins",
+            )
             for diagram in self.figures.values():
-                assert not enters_diagram((x0, y0, x1, y1), diagram), (
-                    "ink enters reserved figure area"
+                ensure(
+                    not enters_diagram((x0, y0, x1, y1), diagram),
+                    "ink enters reserved figure area",
                 )
             for diagram in self.legacy_diagrams:
-                assert not enters_diagram(
-                    (x0, y0, x1, y1), diagram, DIAGRAM_CLEARANCE
-                ), "ink enters legacy diagram area"
+                ensure(
+                    not enters_diagram(
+                        (x0, y0, x1, y1), diagram, DIAGRAM_CLEARANCE
+                    ),
+                    "ink enters legacy diagram area",
+                )
         for dx0, dy0, dx1, dy1 in self.diagrams:
-            assert (
-                dx0 >= self.margin - 0.001
-                and dx1 <= PAGE_W - self.margin + 0.001
+            ensure(
+                dx0 >= self.margin - 0.001, "Drawing outside the page margins"
             )
-            assert (
-                dy0 >= self.margin - 0.001
-                and dy1 <= PAGE_H - self.margin + 0.001
+            ensure(
+                dx1 <= PAGE_W - self.margin + 0.001,
+                "Drawing outside the page margins",
             )
-        # Compare rows in writing order, rather than symbols within an equation.
+            ensure(
+                dy0 >= self.margin - 0.001, "Drawing outside the page margins"
+            )
+            ensure(
+                dy1 <= PAGE_H - self.margin + 0.001,
+                "Drawing outside the page margins",
+            )
+        # Compare rows in writing order, rather than symbols within an
+        # equation.
         for i, above in enumerate(self.rows):
             for below in self.rows[i + 1 :]:
                 if above["bounds_mm"][3] + 0.25 <= below["bounds_mm"][1]:
                     continue
-                assert all(
-                    vertical_clearance(a, b) >= 0.24
-                    for a in above["polygons"]
-                    for b in below["polygons"]
+                ensure(
+                    all(
+                        vertical_clearance(a, b) >= ROW_GAP
+                        for a in above["polygons"]
+                        for b in below["polygons"]
+                    ),
+                    "Insufficient clearance between rows",
                 )
 
 
-def validate_margin(margin):
-    if not 5 <= margin <= 15:
-        raise ValueError("Page margin must be 5–15 mm.")
+def ensure(condition: object, message: str) -> None:
+    """Reject invalid output even when running optimized Python.
+
+    Raises:
+        AssertionError: A geometric or export invariant failed.
+
+    """
+    if not condition:
+        raise AssertionError(message)
+
+
+def validate_margin(margin: float) -> None:
+    """Check the requested margin in millimetres.
+
+    Raises:
+        ValueError: The margin is outside 5 to 15 mm.
+
+    """
+    if not MIN_MARGIN <= margin <= MAX_MARGIN:
+        msg = "Page margin must be 5\u201315 mm."
+        raise ValueError(msg)
 
 
 def layout(
@@ -738,7 +1008,16 @@ def layout(
     margin: float,
     *,
     fixed: LayoutScale | None = None,
-):
+) -> tuple[list[PageLayout], float]:
+    """Place every page at a single scale for this seed.
+
+    Returns:
+        Positioned pages and the selected size factor.
+
+    Raises:
+        FitError: No available scale fits every page.
+
+    """
     validate_margin(margin)
     errors = []
     options = (
@@ -764,13 +1043,19 @@ def layout(
         try:
             for page_index, source in enumerate(document.pages, 1):
                 page = PageLayout(
-                    cache, page_index, seed, margin, BASE_SCALE * size, density
+                    cache,
+                    page_index,
+                    seed,
+                    margin,
+                    (BASE_SCALE * size, density),
                 )
                 for index, block in enumerate(source.blocks):
                     page.block(index, block)
                 page.verify()
                 result.append(page)
-            return result, size
         except FitError as error:
             errors.append(str(error))
-    raise FitError(f"Cannot fit the requested A4 pages. {errors[-1]}")
+        else:
+            return result, size
+    msg = f"Cannot fit the requested A4 pages. {errors[-1]}"
+    raise FitError(msg)

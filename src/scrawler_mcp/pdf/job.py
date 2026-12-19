@@ -1,4 +1,7 @@
-"""Persist the information needed to resume a PDF conversion."""
+"""Persist the information needed to resume a PDF conversion.
+
+Copyright 2026 Scrawler MCP contributors.
+"""
 
 from typing import Literal
 
@@ -21,7 +24,12 @@ class PdfOptions(BaseModel, frozen=True, strict=True, extra="forbid"):
     check_seeds: int = Field(default=2, ge=0, le=20)
 
     def merge(self, changes: "PdfOptions") -> "PdfOptions":
-        """Keep saved options unless the caller supplied a new value."""
+        """Keep saved options unless the caller supplied a new value.
+
+        Returns:
+            A copy with the explicitly supplied options applied.
+
+        """
         return PdfOptions.model_validate(
             self.model_dump() | changes.model_dump(exclude_unset=True)
         )
@@ -55,7 +63,12 @@ class PdfJob(BaseModel, strict=True, extra="forbid"):
     )
 
     def manifest_json(self) -> str:
-        """Keep optional stages absent until their data is available."""
+        """Keep optional stages absent until their data is available.
+
+        Returns:
+            The serialized job and its run history.
+
+        """
         absent = {
             field
             for field in ("reference", "extraction_options")
