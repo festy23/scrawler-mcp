@@ -11,14 +11,16 @@
 
 ## Что сверять при изменениях
 
-- [install.py](../tools/scrawler/install.py) готовит окружения. [generate.py](../tools/scrawler/generate.py) запускает CLI.
-  [source.py](../tools/scrawler/source.py) разбирает разметку. [mcp_server.py](../tools/scrawler/mcp_server.py) описывает контракт MCP.
+[Архитектура и доменные модели](architecture.md) описывают границы пакета и форматы данных.
+
+- [install.py](../src/scrawler_mcp/install.py) готовит окружения. [generate.py](../src/scrawler_mcp/generate.py) запускает CLI.
+  [source.py](../src/scrawler_mcp/source.py) разбирает разметку. [mcp_server.py](../src/scrawler_mcp/mcp_server.py) описывает контракт MCP.
 - При изменении инструмента сверь имена, типы, значения по умолчанию, исключения и примеры JSON в его навыке.
   Общие руководства храни в `docs/`. В корне оставь README.md и AGENTS.md. Для каждого навыка используй `.agents/skills/<name>/SKILL.md`.
 - Запусти затронутые тесты по [командам CI](../.github/workflows/ci.yml). Для проверки MCP без весов используй
-  `tools/scrawler/mcp/.venv/bin/python -B -m unittest discover -s tools/scrawler -p test_mcp_server.py`.
+  `tools/scrawler/mcp/.venv/bin/python -B -m unittest discover -s tests -p test_mcp_server.py`.
   В Windows замени `bin/python` на `Scripts/python.exe`. В этих тестах генератор подменён.
-  [mcp_smoke.py](../tools/scrawler/mcp_smoke.py) использует настоящую модель и создаёт задания даже с `--check-only`.
+  [mcp_smoke.py](../src/scrawler_mcp/mcp_smoke.py) использует настоящую модель и создаёт задания даже с `--check-only`.
 - Проверь `git diff --cached --check` и состав коммита. Укажи, что запускалось с моделью, а что проверялось без неё.
 
 ## Строгие проверки Python
@@ -43,9 +45,9 @@ Ruff включает `ALL` и правила из preview. Оставлены D
 git clone --no-checkout https://github.com/Levos06/Scrawler-open.git model
 git -C model checkout --detach ed97ff135c8aee81236265cba5a3ec783ee60fab
 uv venv --python 3.12
-uv pip install --torch-backend cpu -r model/requirements.txt -r tools/scrawler/mcp_server.py pymupdf
+uv pip install --torch-backend cpu -r model/requirements.txt --editable ".[mcp,export]"
 uvx ty@1.5.0 check --python .venv .
 ```
 
-ty считает все нарушения ошибками и проверяет платформенные ветки кода, включая скрипты с метаданными PEP 723.
+ty считает все нарушения ошибками и проверяет платформенные ветки кода, включая скрипты запуска.
 Для статического анализа веса модели не нужны.

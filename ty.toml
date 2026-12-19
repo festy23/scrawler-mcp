@@ -1,7 +1,7 @@
 [environment]
 python-version = "3.12"
 python-platform = "all"
-extra-paths = ["tools/scrawler", "model"]
+extra-paths = ["src", "model"]
 
 [src]
 exclude-scripts = false

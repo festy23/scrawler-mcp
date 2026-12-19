@@ -165,7 +165,7 @@ model/.venv/bin/python tools/scrawler/generate.py --input generations/ivan/work 
 Для распознавания сканов установите Tesseract с языками `rus` и `eng` или расшифруйте вырезки вручную.
 
 ```sh
-uv run --no-project --python 3.12 --with pymupdf --with pillow python tools/scrawler/pdf_pipeline.py --input notes.pdf --prepare-only
+uv run --no-project --python 3.12 --with-editable ".[export]" python tools/scrawler/pdf_pipeline.py --input notes.pdf --prepare-only
 ```
 
 Скрипт напечатает путь к папке задания в строке `Job:`. При коде выхода `3` проверьте вырезки
