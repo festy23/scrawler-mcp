@@ -58,5 +58,5 @@ jobs:
       - name: Install dependencies for type checking
         run: |
           uv venv --python 3.12
-          uv pip install --torch-backend cpu -r model/requirements.txt -r tools/scrawler/mcp_server.py pymupdf
+          uv pip install --torch-backend cpu -r model/requirements.txt --editable ".[mcp,export]"
       - run: uvx ty@1.5.0 check --python .venv --output-format github .

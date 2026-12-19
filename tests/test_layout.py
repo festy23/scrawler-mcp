@@ -9,7 +9,7 @@ from scrawler_mcp.domain.document import Block
 class FigureLayoutTests(unittest.TestCase):
     def layout(self, figure, count=1):
         item = {"width": 35, "height": 12, "baseline": 9}
-        page = PageLayout(InkCache(items={"text": {"word": [item]}}), 1, 7, 15, 0.3, 2)
+        page = PageLayout(InkCache.model_validate({"items": {"text": {"word": [item]}}}), 1, 7, 15, 0.3, 2)
         rows = tuple(Row((Part("text", "word"),), break_before=True) for _ in range(count))
         page.block(0, Block(figure.anchor if figure else "A", "setup", rows[:1], figure=figure))
         if count > 1:
@@ -55,7 +55,7 @@ class FigureLayoutTests(unittest.TestCase):
         first = Row((Part("text", "word"),), break_before=True)
         for width_pct, words in ((33, ("word",)), (60, ("phrase",) * 4)):
             with self.subTest(width_pct=width_pct):
-                page = PageLayout(InkCache(items=cache), 1, 0, 15, 0.3, 2)
+                page = PageLayout(InkCache.model_validate({"items": cache}), 1, 0, 15, 0.3, 2)
                 figure = Figure("F", "B", after="block_start", side="left", width_pct=width_pct, height_mm=16)
                 next_row = Row(tuple(Part("text", word) for word in words), break_before=True)
                 page.block(0, Block("B", "setup", (setup,), figure=figure))
@@ -99,7 +99,7 @@ class FigureLayoutTests(unittest.TestCase):
 
     def test_auto_figure_with_zero_minimum_and_no_body_has_no_empty_rectangle(self):
         item = {"width": 35, "height": 12, "baseline": 9}
-        page = PageLayout(InkCache(items={"text": {"word": [item]}}), 1, 7, 15, 0.3, 2)
+        page = PageLayout(InkCache.model_validate({"items": {"text": {"word": [item]}}}), 1, 7, 15, 0.3, 2)
         heading = Row((Part("text", "word"),), number=True)
         figure = Figure("F", "B", min_height_mm=0)
         page.block(0, Block("B", "setup", (heading,), figure=figure))
@@ -112,7 +112,7 @@ class FigureLayoutTests(unittest.TestCase):
         cache = {"text": {str(i): [item] for i in range(4)}}
         for side in ("left", "right"):
             with self.subTest(side=side):
-                page = PageLayout(InkCache(items=cache), 1, 7, 15, 0.3, 2)
+                page = PageLayout(InkCache.model_validate({"items": cache}), 1, 7, 15, 0.3, 2)
                 figure = Figure("F", "B", after="block_start", side=side, height_mm=27)
                 page.block(0, Block("B", "setup", (row,), figure=figure))
                 page.block(1, Block("next", "calculation", (row,) * 6))
@@ -136,7 +136,7 @@ class FigureLayoutTests(unittest.TestCase):
             "a": [{**item, "width": 300}],
             "=b": [{**item, "width": 325}],
         }}
-        page = PageLayout(InkCache(items=cache), 1, 7, 15, 0.3, 2)
+        page = PageLayout(InkCache.model_validate({"items": cache}), 1, 7, 15, 0.3, 2)
         figure = Figure("F", "B", after="block_start", height_mm=40)
         row = Row((Part("math", "a=b", continuation=("a", "=b")),))
         page.block(0, Block("B", "setup", (row,), figure=figure))
@@ -153,7 +153,7 @@ class FigureLayoutTests(unittest.TestCase):
 
     def test_full_width_figure_starts_below_a_task_number(self):
         item = {"width": 35, "height": 12, "baseline": 9}
-        page = PageLayout(InkCache(items={"text": {"word": [item]}}), 1, 7, 15, 0.3, 2)
+        page = PageLayout(InkCache.model_validate({"items": {"text": {"word": [item]}}}), 1, 7, 15, 0.3, 2)
         rows = (Row((Part("text", "word"),), number=True), Row((Part("text", "word"),)))
         figure = Figure("F", "B", side="full", width_pct=100, height_mm=40)
         page.block(0, Block("B", "setup", rows, figure=figure))

@@ -99,15 +99,14 @@ def quality(placed):
     differently from its text, markup and look-alike letters aside.
     """
     flagged = []
+    summary = {}
     for n, page in enumerate(placed, 1):
         for piece in page.ink:
             notes = piece.ink.item.review_notes()
             if notes:
                 flagged.append({"page": n, "box_mm": [round(v, 1) for v in piece.box], "text": piece.ink.text, "notes": notes})
-    summary = {}
-    for entry in flagged:
-        for kind in entry["notes"]:
-            summary[kind] = summary.get(kind, 0) + 1
+                for kind in notes:
+                    summary[kind] = summary.get(kind, 0) + 1
     return {"flagged": flagged, "summary": summary}
 
 
@@ -153,7 +152,7 @@ def review_sheets(stage, placed, target):
 
     for label, text, crop in rows:
         height = 68 + crop.height
-        if sheet is None or y + height > REVIEW_HEIGHT:
+        if sheet is None or painter is None or y + height > REVIEW_HEIGHT:
             save()
             number += 1
             sheet, painter, y = Image.new("RGB", (REVIEW_WIDTH, REVIEW_HEIGHT), "white"), None, 0
@@ -167,7 +166,7 @@ def review_sheets(stage, placed, target):
     return names
 
 
-def block_report(block: PageBlock) -> dict:
+def block_report(block: PageBlock) -> dict[str, object]:
     if isinstance(block, Block):
         return {"kind": block.kind, "id": block.id, "role": block.role, "task": block.task,
                 "figure": asdict(block.figure) if block.figure else None}

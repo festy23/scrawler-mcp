@@ -1,7 +1,10 @@
-from pathlib import Path
+"""Verify cache validation and file compatibility."""
+
 import json
-from tempfile import TemporaryDirectory
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import override
 
 from pydantic import ValidationError
 
@@ -10,13 +13,16 @@ from scrawler_mcp.render.cache import load_cache, resume_cache, save_cache
 
 
 class InkCacheTests(unittest.TestCase):
-    def setUp(self):
+    """Keep cache files compatible with earlier generations."""
+
+    @override
+    def setUp(self) -> None:
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "ink-cache.json"
         self.sample = {"width": 15, "height": 20, "baseline": -2, "path": "M 1 1 l 4 2"}
 
-    def test_existing_cache_round_trip_preserves_aliases_and_omissions(self):
+    def test_existing_cache_round_trip_preserves_aliases_and_omissions(self) -> None:
         formula = {**self.sample, "drawn again": 2, "reroll": 3, "risk": {"touch": ["x"], "unmapped": True}}
         word = {**self.sample, "cer": 0.1, "guess": "кот", "misread": True}
         raw = {"fingerprint": "same", "items": {"math": {"x": [formula]}, "text": {"кит": [word]}}}
@@ -31,7 +37,7 @@ class InkCacheTests(unittest.TestCase):
         self.assertEqual(load_cache(self.path), cache)
         self.assertFalse(self.path.with_suffix(".tmp").exists())
 
-    def test_stale_cache_is_ignored_before_validation(self):
+    def test_stale_cache_is_ignored_before_validation(self) -> None:
         self.path.write_text('{"fingerprint":"old","items":{ "math":{"x":[]} }}', encoding="utf-8")
         cache, fresh = resume_cache(self.path, "new")
         self.assertTrue(fresh)
@@ -40,16 +46,16 @@ class InkCacheTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             load_cache(self.path)
 
-    def test_invalid_geometry_and_empty_variants_fail_on_load(self):
+    def test_invalid_geometry_and_empty_variants_fail_on_load(self) -> None:
         for variants in ([], [{**self.sample, "width": 0}], [{**self.sample, "height": -1}],
                          [{**self.sample, "baseline": float("inf")}]):
             with self.subTest(variants=variants), self.assertRaises(ValidationError):
-                InkCache(items={"text": {"x": variants}})
+                InkCache.model_validate({"items": {"text": {"x": variants}}})
 
-    def test_variants_cycle_in_written_order(self):
-        cache = InkCache(items={"text": {"x": [self.sample, {**self.sample, "width": 22}]}})
+    def test_variants_cycle_in_written_order(self) -> None:
+        cache = InkCache.model_validate({"items": {"text": {"x": [self.sample, {**self.sample, "width": 22}]}}})
         self.assertEqual([cache.variant("text", "x", i).width for i in range(3)], [15, 22, 15])
 
-    def test_explicit_recognition_result_takes_priority_over_legacy_error_rate(self):
-        self.assertTrue(InkVariant(**self.sample, cer=0.25).recognition_warning)
-        self.assertFalse(InkVariant(**self.sample, cer=0.25, misread=False).recognition_warning)
+    def test_explicit_recognition_result_takes_priority_over_legacy_error_rate(self) -> None:
+        self.assertTrue(InkVariant.model_validate({**self.sample, "cer": 0.25}).recognition_warning)
+        self.assertFalse(InkVariant.model_validate({**self.sample, "cer": 0.25, "misread": False}).recognition_warning)

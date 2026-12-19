@@ -27,6 +27,15 @@ def _cut_penalty(previous, following):
     return 0.
 
 
+def _place_block(pages, seeds, index: int, block: Block) -> None:
+    for seed, page in zip(seeds, pages, strict=True):
+        try:
+            page.block(index, block)
+        except FitError as exc:
+            message = f"seed {seed}, block {block.id}: {exc}"
+            raise FitError(message) from exc
+
+
 def _plan(blocks, cuts, cache, seeds, margin, size, density, page_count):
     # Each layer holds the cheapest path to each possible endpoint after
     # writing that number of pages, with its preceding page's endpoint.
@@ -46,12 +55,9 @@ def _plan(blocks, cuts, cache, seeds, margin, size, density, page_count):
             for index in range(start, max_end):
                 block = blocks[index]
                 try:
-                    for seed, page in zip(seeds, pages):
-                        page.block(index - start, block)
+                    _place_block(pages, seeds, index - start, block)
                 except FitError as exc:
-                    failure = f"Page {number}, seed {seed}, block {block.id or index + 1}: {exc}"
-                    # A prefix of this page is already too large. Appending
-                    # more blocks leaves the preceding positions untouched.
+                    failure = f"Page {number}, {exc}"
                     break
                 end = index + 1
                 if end not in legal_ends or (page_count == number and end != len(blocks)):
@@ -109,10 +115,11 @@ def paginate(blocks: Sequence[Block], cache: InkCache, seed: int, margin: float,
         )
 
     seeds = range(seed, seed + check_seeds + 1)
+    failure = "No available page size."
     for size, density in _sizes(min_size_factor):
         pages, failure = _plan(blocks, cuts, cache, seeds, margin, size, density, page_count)
         if pages is not None:
-            document = Document(pages=tuple(Page(id=f"{i:02}", blocks=tuple(page)) for i, page in enumerate(pages, 1)))
+            document = Document[Page](pages=tuple(Page(id=f"{i:02}", blocks=tuple(page)) for i, page in enumerate(pages, 1)))
             scale = LayoutScale(size, density)
             for trial_seed in seeds:
                 layout(document, cache, trial_seed, margin, fixed=scale)

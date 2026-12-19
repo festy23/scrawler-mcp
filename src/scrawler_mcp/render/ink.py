@@ -681,9 +681,10 @@ def main():
         return result
 
     for i, (kind, text, count) in enumerate(todo, 1):
-        variants = items[kind].setdefault(text, [])
+        variants = items[kind].get(text, [])
         for variant in range(len(variants), count):
             variants.append(InkVariant.model_validate(generate(kind, text, seed_of(kind, text, variant))))
+        items[kind][text] = variants
         print(f"{i}/{len(todo)} {kind}: {text[:68]}", flush=True)
         save_cache(cache_path, cache)
     for kind, text, variant, reroll in redo:
@@ -693,7 +694,7 @@ def main():
         print(f"Drawn again {kind}: {text[:68]} (variant {variant}, reroll {reroll})", flush=True)
         save_cache(cache_path, cache)
     doubtful = sum(1 for variants in items["math"].values() for item in variants if item.risk)
-    misreads = sum(1 for variants in items["text"].values() for item in variants if item.misread)
+    misreads = sum(1 for variants in items["text"].values() for item in variants if item.misread is True)
     print(f"Handwriting: {sum(map(len, items['math'].values()))} formulas, {sum(map(len, items['text'].values()))} text fragments; "
           f"{doubtful} formulas and {misreads} text fragments to look at on the review sheet.")
     if unchecked:

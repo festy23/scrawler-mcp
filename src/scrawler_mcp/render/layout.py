@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import math
 from random import Random
 
-from scrawler_mcp.domain.document import Block, Document, LegacyText, PageBlock
+from scrawler_mcp.domain.document import Block, Document, LegacyPage, LegacyText, Page, PageBlock
 from scrawler_mcp.domain.ink import InkCache, InkVariant
 from scrawler_mcp.domain.layout import MIN_DENSITY, MIN_SIZE_FACTOR, LayoutScale
 
@@ -278,6 +278,8 @@ class PageLayout:
                 raise FitError("Reserved diagram does not fit on this page.")
             return
         if block.kind == "diagram_end":
+            if self.active is None:
+                raise FitError("Missing diagram opening marker.")
             self.bottom = max(self.bottom, self.active[3] + DIAGRAM_CLEARANCE)
             self.active = None
             self.last_kind = None
@@ -522,7 +524,7 @@ def validate_margin(margin):
         raise ValueError("Page margin must be 5–15 mm.")
 
 
-def layout(document: Document, cache: InkCache, seed: int, margin: float, *, fixed: LayoutScale | None = None):
+def layout(document: Document[Page | LegacyPage], cache: InkCache, seed: int, margin: float, *, fixed: LayoutScale | None = None):
     validate_margin(margin)
     errors = []
     options = (

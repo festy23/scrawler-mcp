@@ -1,3 +1,5 @@
+"""Compose source blocks into pages and count handwriting variants."""
+
 from collections import Counter
 from collections.abc import Iterator
 from typing import Annotated, Literal, Self
@@ -13,6 +15,8 @@ BlockRole = Literal["setup", "calculation", "generalization", "continuation", "f
 
 @dataclass(frozen=True, config=VALUE)
 class Block:
+    """A complete marked block with its resolved figure, if present."""
+
     id: Identifier
     role: BlockRole
     rows: tuple[Row, ...] = ()
@@ -21,47 +25,68 @@ class Block:
     kind: Literal["block"] = "block"
 
     def __post_init__(self) -> None:
+        """Resolve numbering and figure constraints on a complete block."""
+
         if self.role == "figure":
             if not self.figure or self.figure.side != "full" or self.figure.after != "block_start":
-                raise ValueError(f"figure block {self.id!r} needs a full-width figure with after=block_start")
+                msg = f"figure block {self.id!r} needs a full-width figure with after=block_start"
+                raise ValueError(msg)
         elif not self.rows:
-            raise ValueError(f"empty block {self.id!r}")
+            msg = f"empty block {self.id!r}"
+            raise ValueError(msg)
         if any(row.number for row in self.rows[1:]) or (self.starts_number and self.role != "setup"):
-            raise ValueError("A task number must start a setup block")
+            msg = "A task number must start a setup block"
+            raise ValueError(msg)
         if self.figure:
             if self.figure.anchor != self.id:
-                raise ValueError(f"figure {self.figure.id!r} must anchor to block {self.id!r}")
+                msg = f"figure {self.figure.id!r} must anchor to block {self.id!r}"
+                raise ValueError(msg)
             if self.figure.after == "task_number" and not self.starts_number:
-                raise ValueError(f"figure {self.figure.id!r} uses after=task_number, "
-                                 f"but block {self.id!r} does not start with a task number line")
+                msg = (
+                    f"figure {self.figure.id!r} uses after=task_number, "
+                                 f"but block {self.id!r} does not start with a task number line"
+                )
+                raise ValueError(msg)
 
     @property
     def starts_number(self) -> bool:
+        """Return whether a figure can follow the task number."""
+
         return bool(self.rows) and self.rows[0].number
 
 
 @dataclass(frozen=True, config=VALUE)
 class LegacyText:
+    """Keep old exercise headings and aside paragraphs distinct."""
+
     kind: Literal["body", "number"]
     rows: Annotated[tuple[Row, ...], Field(min_length=1)]
     aside: bool = False
 
     def __post_init__(self) -> None:
+        """Keep exercise numbers out of ordinary paragraphs."""
+
         if self.kind == "number":
             if len(self.rows) != 1 or not self.rows[0].number or self.aside:
-                raise ValueError("An exercise number requires a single heading row")
+                msg = "An exercise number requires a single heading row"
+                raise ValueError(msg)
         elif any(row.number for row in self.rows):
-            raise ValueError("Exercise numbers need their own block")
+            msg = "Exercise numbers need their own block"
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, config=VALUE)
 class DiagramStart:
+    """Start a fixed-height reservation in the legacy format."""
+
     height: Annotated[float, Field(ge=20, le=150)]
     kind: Literal["diagram_start"] = "diagram_start"
 
 
 @dataclass(frozen=True, config=VALUE)
 class DiagramEnd:
+    """Resume full-width layout after a legacy diagram."""
+
     kind: Literal["diagram_end"] = "diagram_end"
 
 
@@ -70,50 +95,68 @@ PageBlock = Block | LegacyBlock
 
 
 class LegacyPage(BaseModel, frozen=True, strict=True, extra="forbid"):
+    """A legacy page with paired diagram markers."""
+
     blocks: Annotated[tuple[LegacyBlock, ...], Field(min_length=1)]
 
     @model_validator(mode="after")
     def check_diagrams(self) -> Self:
+        """Reject missing, nested or unmatched diagram markers."""
+
         diagram = False
         for block in self.blocks:
             if isinstance(block, DiagramStart):
                 if diagram:
-                    raise ValueError("Nested diagrams are unsupported")
+                    msg = "Nested diagrams are unsupported"
+                    raise ValueError(msg)
                 diagram = True
             elif isinstance(block, DiagramEnd):
                 if not diagram:
-                    raise ValueError("Missing diagram opening marker")
+                    msg = "Missing diagram opening marker"
+                    raise ValueError(msg)
                 diagram = False
             elif diagram and (block.aside or block.kind == "number"):
-                raise ValueError("Exercise number or aside inside a diagram")
+                msg = "Exercise number or aside inside a diagram"
+                raise ValueError(msg)
         if diagram:
-            raise ValueError("Unclosed diagram")
+            msg = "Unclosed diagram"
+            raise ValueError(msg)
         return self
 
 
 class Page(BaseModel, frozen=True, strict=True, extra="forbid"):
+    """One A4 sheet with page-local block and figure identifiers."""
+
     id: Identifier | None = None
     blocks: Annotated[tuple[Block, ...], Field(min_length=1)]
 
     @model_validator(mode="after")
     def unique_ids(self) -> Self:
+        """Prevent ambiguous anchors on a single page."""
+
         blocks = set()
         figures = set()
         for block in self.blocks:
             if block.id in blocks:
-                raise ValueError(f"duplicate block id {block.id!r}")
+                msg = f"duplicate block id {block.id!r}"
+                raise ValueError(msg)
             blocks.add(block.id)
             if block.figure:
                 if block.figure.id in figures:
-                    raise ValueError(f"duplicate figure id {block.figure.id!r}")
+                    msg = f"duplicate figure id {block.figure.id!r}"
+                    raise ValueError(msg)
                 figures.add(block.figure.id)
         return self
 
 
-class Document(BaseModel, frozen=True, strict=True, extra="forbid"):
-    pages: Annotated[tuple[Page | LegacyPage, ...], Field(min_length=1)]
+class Document[P: Page | LegacyPage](BaseModel, frozen=True, strict=True, extra="forbid"):
+    """An ordered sequence of sheets from one or more files."""
+
+    pages: Annotated[tuple[P, ...], Field(min_length=1)]
 
     def parts(self) -> Iterator[Part]:
+        """Yield fragments in reading order, skipping layout markers."""
+
         for page in self.pages:
             for block in page.blocks:
                 if isinstance(block, (Block, LegacyText)):
@@ -121,6 +164,8 @@ class Document(BaseModel, frozen=True, strict=True, extra="forbid"):
                         yield from row.parts
 
     def ink_requests(self) -> dict[tuple[PartKind, str], int]:
+        """Count distinct variants in order of first use."""
+
         counts: Counter[tuple[PartKind, str]] = Counter()
         for part in self.parts():
             counts[part.kind, part.text] += 1

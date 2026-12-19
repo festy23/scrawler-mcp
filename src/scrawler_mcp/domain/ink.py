@@ -1,3 +1,5 @@
+"""Validate the JSON exchanged by the worker and the renderer."""
+
 from typing import Annotated
 
 from pydantic import BaseModel, Field
@@ -6,6 +8,8 @@ from .content import Fragment, PartKind
 
 
 class InkVariant(BaseModel, frozen=True, strict=True, extra="forbid", allow_inf_nan=False):
+    """Store one rendering of a fragment and its quality signals."""
+
     width: float = Field(gt=0)
     height: float = Field(gt=0)
     baseline: float
@@ -19,11 +23,15 @@ class InkVariant(BaseModel, frozen=True, strict=True, extra="forbid", allow_inf_
 
     @property
     def recognition_warning(self) -> bool:
+        """Fall back to the error rate in older caches."""
+
         return bool(self.cer) if self.misread is None else self.misread
 
     def review_notes(self) -> dict[str, list[str] | bool | str]:
-        notes = dict(self.risk)
-        if self.misread:
+        """Combine formula risks and text recognition mismatches."""
+
+        notes: dict[str, list[str] | bool | str] = {**self.risk}
+        if self.misread is True:
             notes["misread"] = self.guess
         return notes
 
@@ -32,9 +40,13 @@ Variants = Annotated[list[InkVariant], Field(min_length=1)]
 
 
 class InkCache(BaseModel, strict=True, extra="forbid"):
+    """Index variants by fragment kind and original text."""
+
     fingerprint: str | None = None
     items: dict[PartKind, dict[Fragment, Variants]]
 
     def variant(self, kind: PartKind, text: str, occurrence: int) -> InkVariant:
+        """Cycle through the saved variants of a repeated fragment."""
+
         variants = self.items[kind][text]
         return variants[occurrence % len(variants)]

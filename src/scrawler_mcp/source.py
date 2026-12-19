@@ -14,7 +14,6 @@ from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 import re
-from typing import get_args
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -33,7 +32,7 @@ ATTR = re.compile(r"([A-Za-z_]+)=([^=]+)")
 TAG = re.compile(r"\([0-9]+\)")
 MARKUP_HINT = re.compile(r"\s*//\s*@")
 SURROGATE = re.compile(r"[\uD800-\uDFFF]")
-ROLES = get_args(BlockRole)
+ROLE = TypeAdapter(BlockRole)
 FIGURE = TypeAdapter(Figure)
 
 
@@ -142,7 +141,7 @@ def _figure(raw: str) -> Figure:
     except ValidationError as exc:
         error = exc.errors()[0]
         if error["loc"] and error["loc"][0] in messages:
-            raise ValueError(messages[error["loc"][0]]) from None
+            raise ValueError(messages[str(error["loc"][0])]) from None
         raise ValueError(error["msg"].removeprefix("Value error, ")) from None
 
 
@@ -184,7 +183,7 @@ class _PageDraft:
         return Page(id=self.id, blocks=tuple(blocks))
 
 
-def _parse_marked(text: str, path: str | Path) -> Document:
+def _parse_marked(text: str, path: str | Path) -> Document[Page]:
     pages: list[_PageDraft] = []
     current: _BlockDraft | None = None
     page_ids = set()
@@ -253,14 +252,16 @@ def _parse_marked(text: str, path: str | Path) -> Document:
                         raise ValueError("@block needs id=...")
                     if "role" not in attrs:
                         raise ValueError("@block needs role=...")
-                    if attrs["role"] not in ROLES:
-                        raise ValueError(f"unknown block role {attrs['role']!r}")
+                    try:
+                        role = ROLE.validate_python(attrs["role"])
+                    except ValidationError:
+                        raise ValueError(f"unknown block role {attrs['role']!r}") from None
                     line_mode = attrs.get("lines", "flow")
                     if line_mode not in ("flow", "preserve"):
                         raise ValueError("lines must be flow or preserve")
                     if attrs["id"] in page().blocks:
                         raise ValueError(f"duplicate block id {attrs['id']!r}")
-                    current = _BlockDraft(attrs["id"], attrs["role"], attrs.get("task", ""),
+                    current = _BlockDraft(attrs["id"], role, attrs.get("task", ""),
                                           line_mode == "preserve", where)
                     pending_break = False
                     continue
@@ -304,7 +305,7 @@ def _parse_marked(text: str, path: str | Path) -> Document:
                 first_row = not current.rows
                 task = current.task
                 explicit = bool(task) and line.rstrip(")") == task.rstrip(")")
-                inferred = not task and UNAMBIGUOUS_TASK_NUMBER.fullmatch(line)
+                inferred = not task and UNAMBIGUOUS_TASK_NUMBER.fullmatch(line) is not None
                 starts_setup = first_row and current.role == "setup"
                 if starts_setup and (explicit or inferred):
                     current.rows.append(
@@ -332,10 +333,10 @@ def _parse_marked(text: str, path: str | Path) -> Document:
     if not pages[-1].blocks:
         where = page_start or next(iter(pages[-1].figures.values()))[0]
         raise ValueError(f"{where}: empty final page")
-    return Document(pages=tuple(draft.finish() for draft in pages))
+    return Document[Page](pages=tuple(draft.finish() for draft in pages))
 
 
-def _parse_legacy(text: str, path: str | Path) -> Document:
+def _parse_legacy(text: str, path: str | Path) -> Document[LegacyPage]:
     pages = [[]]
     rows = []
     diagram_open = aside_open = False
@@ -397,10 +398,10 @@ def _parse_legacy(text: str, path: str | Path) -> Document:
     flush()
     if diagram_open or aside_open or not pages[-1]:
         raise ValueError("Unclosed block or empty final page.")
-    return Document(pages=tuple(LegacyPage(blocks=tuple(blocks)) for blocks in pages))
+    return Document[LegacyPage](pages=tuple(LegacyPage(blocks=tuple(blocks)) for blocks in pages))
 
 
-def parse_file(path: str | Path) -> Document:
+def parse_file(path: str | Path) -> Document[Page | LegacyPage]:
     path = Path(path)
     text = path.read_text(encoding="utf-8-sig")
     if any(MARKUP_HINT.match(line) for line in text.splitlines()):
@@ -422,9 +423,7 @@ def parse_marked_page(text: str, path: str | Path) -> Page:
     pages = _parse_marked(text, path).pages
     if len(pages) != 1:
         raise ValueError(f"{path}: expected one @page per source file")
-    page, = pages
-    assert isinstance(page, Page)
-    return page
+    return pages[0]
 
 
 def resolve_sources(paths):
@@ -455,5 +454,5 @@ def resolve_sources(paths):
     return output
 
 
-def parse_sources(paths) -> Document:
+def parse_sources(paths) -> Document[Page | LegacyPage]:
     return Document(pages=tuple(page for path in resolve_sources(paths) for page in parse_file(path).pages))

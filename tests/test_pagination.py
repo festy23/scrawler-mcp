@@ -1,17 +1,19 @@
 import unittest
+from typing import override
 
 from scrawler_mcp.render.layout import FitError, layout
 from scrawler_mcp.render.paginate import paginate
 from scrawler_mcp.domain.ink import InkCache
 from scrawler_mcp.domain.content import Figure, Part, Row
-from scrawler_mcp.domain.document import Block
+from scrawler_mcp.domain.document import Block, BlockRole
 
 
 class PaginationTests(unittest.TestCase):
-    def setUp(self):
+    @override
+    def setUp(self) -> None:
         self.seed = 42
         self.margin = 6
-        self.cache = InkCache(items={"text": {"word": [{"width": 30, "height": 18, "baseline": 12}]}})
+        self.cache = InkCache.model_validate({"items": {"text": {"word": [{"width": 30, "height": 18, "baseline": 12}]}}})
         self.row = Row((Part("text", "word"),), break_before=True)
 
     def blocks(self, count, rows=4):
@@ -69,9 +71,10 @@ class PaginationTests(unittest.TestCase):
         self.assertFalse(placed[1].rows)
 
     def test_continuation_does_not_override_an_equally_balanced_natural_break(self):
+        roles: tuple[BlockRole, ...] = ("setup", "continuation", "continuation", "calculation")
         blocks = [
             Block(f"B{i}", role, (self.row,) * 2)
-            for i, role in enumerate(("setup", "continuation", "continuation", "calculation"))
+            for i, role in enumerate(roles)
         ]
         plan = self.paginate(blocks, page_count=2)
         self.assertEqual([list(page.blocks) for page in plan.document.pages], [blocks[:3], blocks[3:]])

@@ -43,7 +43,7 @@ Ruff включает `ALL` и правила из preview. Оставлены D
 git clone --no-checkout https://github.com/Levos06/Scrawler-open.git model
 git -C model checkout --detach ed97ff135c8aee81236265cba5a3ec783ee60fab
 uv venv --python 3.12
-uv pip install --torch-backend cpu -r model/requirements.txt -r tools/scrawler/mcp_server.py pymupdf
+uv pip install --torch-backend cpu -r model/requirements.txt --editable ".[mcp,export]"
 uvx ty@1.5.0 check --python .venv .
 ```
 
