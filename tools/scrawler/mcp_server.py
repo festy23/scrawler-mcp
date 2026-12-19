@@ -71,7 +71,7 @@ a detail is too small to read. Compare text and formulas with the source, includ
 limits, fractions, radicals, subscripts and superscripts. Read the quality summary and
 recognition warnings. Say which images you actually inspected. The model can omit or alter
 letters and make errors in formulas. If a fragment needs redrawing, follow the local
-rejected.json procedure in tools/scrawler/README.md. The MCP tools preserve each job folder.
+rejected.json procedure in docs/review.md. The MCP tools preserve each job folder.
 """.strip()
 
 server = FastMCP("Scrawler", instructions=INSTRUCTIONS)
@@ -137,7 +137,7 @@ def generator_path() -> list[str]:
     if tool_path("uv") is None:
         missing.append("uv")
     if missing:
-        raise RuntimeError(f"Missing {', '.join(missing)}. Follow INSTALL.md to prepare the generator.")
+        raise RuntimeError(f"Missing {', '.join(missing)}. Follow docs/setup.md to prepare the generator.")
     return [sys.executable, "-X", "utf8", str(Path(__file__).with_name("generate.py"))]
 
 
