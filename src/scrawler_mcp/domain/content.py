@@ -26,7 +26,9 @@ class Part:
     def __post_init__(self) -> None:
         """Limit continuations to formulas split into several pieces."""
 
-        if self.continuation and (self.kind != "math" or len(self.continuation) == 1):
+        if self.continuation and (
+            self.kind != "math" or len(self.continuation) == 1
+        ):
             msg = "Only a formula can have two or more continuation fragments"
             raise ValueError(msg)
 
@@ -48,7 +50,11 @@ class Figure:
     anchor: Identifier
     after: Literal["task_number", "block_start"] = "task_number"
     side: Literal["right", "left", "full"] = "right"
-    width_pct: float = Field(default_factory=lambda data: FULL_WIDTH if data.get("side") == "full" else 33.0)
+    width_pct: float = Field(
+        default_factory=lambda data: (
+            FULL_WIDTH if data.get("side") == "full" else 33.0
+        )
+    )
     height_mm: Annotated[float, Field(gt=0)] | None = None
     min_height_mm: Annotated[float, Field(ge=0)] = 40.0
 

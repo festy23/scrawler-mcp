@@ -10,7 +10,9 @@ from pydantic.dataclasses import dataclass
 from .content import VALUE, Figure, Identifier, Part, PartKind, Row
 
 MAX_VARIANTS = 4
-BlockRole = Literal["setup", "calculation", "generalization", "continuation", "figure"]
+BlockRole = Literal[
+    "setup", "calculation", "generalization", "continuation", "figure"
+]
 
 
 @dataclass(frozen=True, config=VALUE)
@@ -28,13 +30,19 @@ class Block:
         """Resolve numbering and figure constraints on a complete block."""
 
         if self.role == "figure":
-            if not self.figure or self.figure.side != "full" or self.figure.after != "block_start":
+            if (
+                not self.figure
+                or self.figure.side != "full"
+                or self.figure.after != "block_start"
+            ):
                 msg = f"figure block {self.id!r} needs a full-width figure with after=block_start"
                 raise ValueError(msg)
         elif not self.rows:
             msg = f"empty block {self.id!r}"
             raise ValueError(msg)
-        if any(row.number for row in self.rows[1:]) or (self.starts_number and self.role != "setup"):
+        if any(row.number for row in self.rows[1:]) or (
+            self.starts_number and self.role != "setup"
+        ):
             msg = "A task number must start a setup block"
             raise ValueError(msg)
         if self.figure:
@@ -44,7 +52,7 @@ class Block:
             if self.figure.after == "task_number" and not self.starts_number:
                 msg = (
                     f"figure {self.figure.id!r} uses after=task_number, "
-                                 f"but block {self.id!r} does not start with a task number line"
+                    f"but block {self.id!r} does not start with a task number line"
                 )
                 raise ValueError(msg)
 
@@ -90,7 +98,9 @@ class DiagramEnd:
     kind: Literal["diagram_end"] = "diagram_end"
 
 
-LegacyBlock = Annotated[LegacyText | DiagramStart | DiagramEnd, Field(discriminator="kind")]
+LegacyBlock = Annotated[
+    LegacyText | DiagramStart | DiagramEnd, Field(discriminator="kind")
+]
 PageBlock = Block | LegacyBlock
 
 
@@ -149,7 +159,9 @@ class Page(BaseModel, frozen=True, strict=True, extra="forbid"):
         return self
 
 
-class Document[P: Page | LegacyPage](BaseModel, frozen=True, strict=True, extra="forbid"):
+class Document[P: Page | LegacyPage](
+    BaseModel, frozen=True, strict=True, extra="forbid"
+):
     """An ordered sequence of sheets from one or more files."""
 
     pages: Annotated[tuple[P, ...], Field(min_length=1)]
@@ -171,4 +183,6 @@ class Document[P: Page | LegacyPage](BaseModel, frozen=True, strict=True, extra=
             counts[part.kind, part.text] += 1
             for alternative in part.continuation:
                 counts.setdefault(("math", alternative), 0)
-        return {key: min(MAX_VARIANTS, count or 1) for key, count in counts.items()}
+        return {
+            key: min(MAX_VARIANTS, count or 1) for key, count in counts.items()
+        }

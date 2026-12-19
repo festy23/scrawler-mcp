@@ -21,8 +21,14 @@ from tempfile import TemporaryDirectory
 from scrawler_mcp import runtime
 
 ROOT = runtime.ROOT
-PERSONAL = ("references/my_line.npy", "references/my_line.txt")  # the writer's own handwriting
-PUBLIC = ("model/examples/ref_hwr200.npy", "model/examples/ref_hwr200.json")  # the upstream sample
+PERSONAL = (
+    "references/my_line.npy",
+    "references/my_line.txt",
+)  # the writer's own handwriting
+PUBLIC = (
+    "model/examples/ref_hwr200.npy",
+    "model/examples/ref_hwr200.json",
+)  # the upstream sample
 
 
 class StageFailure(RuntimeError):
@@ -31,7 +37,9 @@ class StageFailure(RuntimeError):
     def __init__(self, message, code):
         super().__init__(message)
         self.returncode = code
-        self.code = code if code > 0 else 1  # a negative code is a signal on POSIX
+        self.code = (
+            code if code > 0 else 1
+        )  # a negative code is a signal on POSIX
 
 
 def install_record():
@@ -45,7 +53,9 @@ def resolve_input(items):
     if len(paths) == 1 and paths[0].is_dir():
         folder = paths[0].resolve()
         if os.path.normcase(folder.name) != "work":
-            raise ValueError("Place the input TXT files in the work folder of a generation job.")
+            raise ValueError(
+                "Place the input TXT files in the work folder of a generation job."
+            )
         return [folder], folder
     sources = []
     for path in paths:
@@ -53,12 +63,18 @@ def resolve_input(items):
             raise FileNotFoundError(f"Source not found: {path}")
         path = path.resolve()
         if path.is_dir():
-            raise ValueError("Pass either one work directory or explicit source files.")
+            raise ValueError(
+                "Pass either one work directory or explicit source files."
+            )
         if os.path.normcase(path.parent.name) != "work":
-            raise ValueError("Place the input in the work folder of a generation job.")
+            raise ValueError(
+                "Place the input in the work folder of a generation job."
+            )
         sources.append(path)
     if len({path.parent for path in sources}) != 1:
-        raise ValueError("All source files of one task must be in the same work folder.")
+        raise ValueError(
+            "All source files of one task must be in the same work folder."
+        )
     return sources, sources[0].parent
 
 
@@ -66,7 +82,9 @@ def output_folder(work, check_only):
     """The folder export.py publishes to. An existing one is kept unless nothing is exported."""
     output = work.parent / "output"
     if not check_only and output.exists():
-        raise FileExistsError(f"{output} already exists. Move it into work to preserve it before exporting again.")
+        raise FileExistsError(
+            f"{output} already exists. Move it into work to preserve it before exporting again."
+        )
     return output
 
 
@@ -74,7 +92,9 @@ def model_python():
     """The interpreter of model/.venv on this operating system."""
     python = runtime.environment_python(ROOT / "model/.venv")
     if not python.is_file():
-        raise FileNotFoundError(f"The model environment is missing: {python}. Run install.py; see docs/setup.md.")
+        raise FileNotFoundError(
+            f"The model environment is missing: {python}. Run install.py; see docs/setup.md."
+        )
     return str(python)
 
 
@@ -82,7 +102,9 @@ def uv_path():
     """uv at its recorded location, else wherever PATH has it."""
     uv = runtime.tool_path("uv", install_record())
     if uv is None:
-        raise FileNotFoundError("uv was not found. Install it as described in docs/setup.md.")
+        raise FileNotFoundError(
+            "uv was not found. Install it as described in docs/setup.md."
+        )
     return uv
 
 
@@ -107,15 +129,19 @@ def select_reference(reference, reference_text):
         sample, transcription = Path(reference), Path(reference_text)
         for path in (sample, transcription):
             if not path.is_file():
-                raise FileNotFoundError(f"Handwriting reference is missing: {path}")
+                raise FileNotFoundError(
+                    f"Handwriting reference is missing: {path}"
+                )
         return sample.resolve(), transcription.resolve(), None
     sample, transcription = (ROOT / name for name in PERSONAL)
     if sample.is_file() and transcription.is_file():
         return sample, transcription, None
     sample, metadata = (ROOT / name for name in PUBLIC)
     if not sample.is_file() or not metadata.is_file():
-        raise FileNotFoundError("No references/my_line.npy and my_line.txt pair and no public "
-                                "model/examples/ref_hwr200 sample were found. Pass --reference and --reference-text.")
+        raise FileNotFoundError(
+            "No references/my_line.npy and my_line.txt pair and no public "
+            "model/examples/ref_hwr200 sample were found. Pass --reference and --reference-text."
+        )
     document = json.loads(metadata.read_text(encoding="utf-8-sig"))
     text = document.get("text") if isinstance(document, dict) else None
     if not isinstance(text, str) or not text.strip():
@@ -123,12 +149,16 @@ def select_reference(reference, reference_text):
     temporary = TemporaryDirectory(prefix="scrawler-reference-")
     transcription = Path(temporary.name) / "ref_hwr200.txt"
     try:
-        transcription.write_bytes(text.encode("utf-8"))  # no BOM, no newline translation
+        transcription.write_bytes(
+            text.encode("utf-8")
+        )  # no BOM, no newline translation
     except BaseException:
         temporary.cleanup()
         raise
-    print(f"No references/my_line.npy and my_line.txt pair was found: the public sample {sample} is used.",
-          file=sys.stderr)
+    print(
+        f"No references/my_line.npy and my_line.txt pair was found: the public sample {sample} is used.",
+        file=sys.stderr,
+    )
     return sample, transcription, temporary
 
 
@@ -139,14 +169,36 @@ def decimal(value):
 
 def ink_command(python, sources, sample, transcription):
     """The handwriting stage. The worker exits together with this process."""
-    return [python, "-m", "scrawler_mcp.render.ink_worker", "--launcher-pid", str(os.getpid()),
-            *map(str, sources), "--ref", str(sample), "--ref-text", str(transcription)]
+    return [
+        python,
+        "-m",
+        "scrawler_mcp.render.ink_worker",
+        "--launcher-pid",
+        str(os.getpid()),
+        *map(str, sources),
+        "--ref",
+        str(sample),
+        "--ref-text",
+        str(transcription),
+    ]
 
 
 def export_command(uv, sources, seed, margin, check_seeds, check_only):
     """The layout and export stage under uv. --check-only writes only work/layout-check.json."""
-    command = [uv, *runtime.EXPORT, "python", "-m", "scrawler_mcp.render.export", *map(str, sources),
-               "--seed", str(seed), "--margin-mm", decimal(margin), "--check-seeds", str(check_seeds)]
+    command = [
+        uv,
+        *runtime.EXPORT,
+        "python",
+        "-m",
+        "scrawler_mcp.render.export",
+        *map(str, sources),
+        "--seed",
+        str(seed),
+        "--margin-mm",
+        decimal(margin),
+        "--check-seeds",
+        str(check_seeds),
+    ]
     if check_only:
         command.append("--check-only")
     return command
@@ -166,23 +218,54 @@ def after_accelerator_crash(failure: StageFailure, environment: dict) -> bool:
     on a hosted macOS runner. A device chosen by the user is respected; the automatic choice is
     replaced by the CPU once.
     """
-    return failure.returncode < 0 and not environment.get("SCRAWLER_DEVICE") and sys.platform == "darwin"
+    return (
+        failure.returncode < 0
+        and not environment.get("SCRAWLER_DEVICE")
+        and sys.platform == "darwin"
+    )
 
 
 def parse_arguments(argv):
     """The command line; the margin must be within 5 to 15 mm."""
-    cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    cli.add_argument("--input", nargs="+", required=True, metavar="PATH",
-                     help="one work folder, or source files that all lie in one work folder")
+    cli = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    cli.add_argument(
+        "--input",
+        nargs="+",
+        required=True,
+        metavar="PATH",
+        help="one work folder, or source files that all lie in one work folder",
+    )
     cli.add_argument("--seed", type=int, default=42)
-    cli.add_argument("--margin-mm", type=float, default=6, help="page margin from 5 to 15 mm")
-    cli.add_argument("--check-seeds", type=int, default=0,
-                     help="also check this many following seeds without rendering")
-    cli.add_argument("--check-only", action="store_true",
-                     help="only lay out the pages and write work/layout-check.json")
-    cli.add_argument("--reference", metavar="PATH",
-                     help="NPY handwriting sample; default references/my_line.npy, else the public HWR200 sample")
-    cli.add_argument("--reference-text", metavar="PATH", help="UTF-8 transcription of the sample")
+    cli.add_argument(
+        "--margin-mm",
+        type=float,
+        default=6,
+        help="page margin from 5 to 15 mm",
+    )
+    cli.add_argument(
+        "--check-seeds",
+        type=int,
+        default=0,
+        help="also check this many following seeds without rendering",
+    )
+    cli.add_argument(
+        "--check-only",
+        action="store_true",
+        help="only lay out the pages and write work/layout-check.json",
+    )
+    cli.add_argument(
+        "--reference",
+        metavar="PATH",
+        help="NPY handwriting sample; default references/my_line.npy, else the public HWR200 sample",
+    )
+    cli.add_argument(
+        "--reference-text",
+        metavar="PATH",
+        help="UTF-8 transcription of the sample",
+    )
     args = cli.parse_args(argv)
     if not 5 <= args.margin_mm <= 15:
         raise ValueError("--margin-mm must be between 5 and 15.")
@@ -198,7 +281,9 @@ def main(argv=None) -> int:
         sources, work = resolve_input(args.input)
         output_folder(work, args.check_only)
         python, uv = model_python(), uv_path()
-        sample, transcription, temporary = select_reference(args.reference, args.reference_text)
+        sample, transcription, temporary = select_reference(
+            args.reference, args.reference_text
+        )
         environment = child_environment()
         ink = ink_command(python, sources, sample, transcription)
         try:
@@ -206,12 +291,24 @@ def main(argv=None) -> int:
         except StageFailure as error:
             if not after_accelerator_crash(error, environment):
                 raise
-            print("The handwriting process was stopped by a signal. One more attempt on the CPU: SCRAWLER_DEVICE=cpu",
-                  file=sys.stderr)
+            print(
+                "The handwriting process was stopped by a signal. One more attempt on the CPU: SCRAWLER_DEVICE=cpu",
+                file=sys.stderr,
+            )
             environment["SCRAWLER_DEVICE"] = "cpu"
             stage(ink, environment, "Handwriting generation failed")
-        stage(export_command(uv, sources, args.seed, args.margin_mm, args.check_seeds, args.check_only),
-              environment, "Layout or export failed")
+        stage(
+            export_command(
+                uv,
+                sources,
+                args.seed,
+                args.margin_mm,
+                args.check_seeds,
+                args.check_only,
+            ),
+            environment,
+            "Layout or export failed",
+        )
         return 0
     except StageFailure as error:
         return runtime.report(error, error.code)

@@ -7,7 +7,9 @@ from pydantic import BaseModel, Field
 from .content import Fragment, PartKind
 
 
-class InkVariant(BaseModel, frozen=True, strict=True, extra="forbid", allow_inf_nan=False):
+class InkVariant(
+    BaseModel, frozen=True, strict=True, extra="forbid", allow_inf_nan=False
+):
     """Store one rendering of a fragment and its quality signals."""
 
     width: float = Field(gt=0)
@@ -45,7 +47,9 @@ class InkCache(BaseModel, strict=True, extra="forbid"):
     fingerprint: str | None = None
     items: dict[PartKind, dict[Fragment, Variants]]
 
-    def variant(self, kind: PartKind, text: str, occurrence: int) -> InkVariant:
+    def variant(
+        self, kind: PartKind, text: str, occurrence: int
+    ) -> InkVariant:
         """Cycle through the saved variants of a repeated fragment."""
 
         variants = self.items[kind][text]

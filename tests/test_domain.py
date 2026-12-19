@@ -30,8 +30,15 @@ class ContentTests(unittest.TestCase):
     """Validate individual values without the text parser."""
 
     def test_fragment_kind_content_and_spacing(self) -> None:
-        for args in (("latex", "x"), ("math", "  "), ("text", ""), ("text", "a", float("inf")),
-                     ("text", "a", -1), ("text", "a", "1"), ("text", "a", 1, ("b", "c"))):
+        for args in (
+            ("latex", "x"),
+            ("math", "  "),
+            ("text", ""),
+            ("text", "a", float("inf")),
+            ("text", "a", -1),
+            ("text", "a", "1"),
+            ("text", "a", 1, ("b", "c")),
+        ):
             with self.subTest(args=args), self.assertRaises(ValidationError):
                 TypeAdapter(Part).validate_python(ArgsKwargs(args))
 
@@ -47,14 +54,33 @@ class ContentTests(unittest.TestCase):
     def test_figure_geometry_is_validated_without_the_parser(self) -> None:
         self.assertEqual(Figure("F", "B", side="full").width_pct, 100)
         self.assertEqual(Figure("F", "B", min_height_mm=0).width_pct, 33)
-        for kwargs in ({"side": "full", "width_pct": 33}, {"side": "full", "min_height_mm": 0},
-                       {"side": "center"}, {"after": "text"}, {"width_pct": 81}, {"width_pct": 4},
-                       {"min_height_mm": -1}, {"height_mm": 0}, {"height_mm": float("nan")}):
-            with self.subTest(options=kwargs), self.assertRaises(ValidationError):
-                TypeAdapter(Figure).validate_python(ArgsKwargs(("F", "B"), kwargs))
+        for kwargs in (
+            {"side": "full", "width_pct": 33},
+            {"side": "full", "min_height_mm": 0},
+            {"side": "center"},
+            {"after": "text"},
+            {"width_pct": 81},
+            {"width_pct": 4},
+            {"min_height_mm": -1},
+            {"height_mm": 0},
+            {"height_mm": float("nan")},
+        ):
+            with (
+                self.subTest(options=kwargs),
+                self.assertRaises(ValidationError),
+            ):
+                TypeAdapter(Figure).validate_python(
+                    ArgsKwargs(("F", "B"), kwargs)
+                )
 
     def test_fixed_scale_is_a_pair_of_bounded_numbers(self) -> None:
-        for args in ((1.0,), (0.75, 1), (1, 0.65), (float("nan"), 1), (1, 1.01)):
+        for args in (
+            (1.0,),
+            (0.75, 1),
+            (1, 0.65),
+            (float("nan"), 1),
+            (1, 1.01),
+        ):
             with self.subTest(args=args), self.assertRaises(ValidationError):
                 TypeAdapter(LayoutScale).validate_python(ArgsKwargs(args))
 
@@ -68,10 +94,18 @@ class DocumentTests(unittest.TestCase):
         self.block = Block("B", "setup", (self.row,))
 
     def test_incomplete_or_inconsistent_blocks_are_rejected(self) -> None:
-        for kwargs in ({"rows": ()}, {"role": "unknown"}, {"role": "figure"},
-                       {"figure": Figure("F", "other", after="block_start")},
-                       {"figure": Figure("F", "B")}, {"rows": (self.row, replace(self.row, number=True))}):
-            with self.subTest(options=kwargs), self.assertRaises(ValidationError):
+        for kwargs in (
+            {"rows": ()},
+            {"role": "unknown"},
+            {"role": "figure"},
+            {"figure": Figure("F", "other", after="block_start")},
+            {"figure": Figure("F", "B")},
+            {"rows": (self.row, replace(self.row, number=True))},
+        ):
+            with (
+                self.subTest(options=kwargs),
+                self.assertRaises(ValidationError),
+            ):
                 replace(self.block, **kwargs)
 
     def test_ids_are_unique_on_one_page_only(self) -> None:
@@ -82,8 +116,15 @@ class DocumentTests(unittest.TestCase):
             Page(blocks=(block, block))
         with self.assertRaisesRegex(ValidationError, "duplicate figure"):
             Page(blocks=(block, other))
-        doc = Document(pages=(Page(id="01", blocks=(block,)), Page(id="02", blocks=(block,))))
-        self.assertEqual(Document.model_validate_json(doc.model_dump_json()), doc)
+        doc = Document(
+            pages=(
+                Page(id="01", blocks=(block,)),
+                Page(id="02", blocks=(block,)),
+            )
+        )
+        self.assertEqual(
+            Document.model_validate_json(doc.model_dump_json()), doc
+        )
 
     def test_documents_and_pages_cannot_be_empty_or_mix_syntax(self) -> None:
         with self.assertRaises(ValidationError):
@@ -91,41 +132,82 @@ class DocumentTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             Page(blocks=())
         with self.assertRaises(ValidationError):
-            Page.model_validate({"blocks": (self.block, LegacyText("body", (self.row,)))})
+            Page.model_validate({
+                "blocks": (self.block, LegacyText("body", (self.row,)))
+            })
         with self.assertRaises(ValidationError):
             Page.model_validate({"blocks": (self.block,), "format": "A3"})
 
     def test_legacy_diagram_markers_must_balance(self) -> None:
         start, end = DiagramStart(20), DiagramEnd()
         for blocks in ((start,), (end,), (start, start, end, end)):
-            with self.subTest(blocks=blocks), self.assertRaises(ValidationError):
+            with (
+                self.subTest(blocks=blocks),
+                self.assertRaises(ValidationError),
+            ):
                 LegacyPage(blocks=blocks)
-        legacy = LegacyPage(blocks=(start, LegacyText("body", (self.row,)), end))
-        self.assertEqual(list(Document(pages=(legacy,)).parts()), list(self.row.parts))
+        legacy = LegacyPage(
+            blocks=(start, LegacyText("body", (self.row,)), end)
+        )
+        self.assertEqual(
+            list(Document(pages=(legacy,)).parts()), list(self.row.parts)
+        )
 
-    def test_ink_order_and_variant_counts_include_alternative_formula_breaks(self) -> None:
-        row = Row((Part("math", "a=b", continuation=("a", "=b")), Part("text", "a"), Part("math", "a")))
+    def test_ink_order_and_variant_counts_include_alternative_formula_breaks(
+        self,
+    ) -> None:
+        row = Row((
+            Part("math", "a=b", continuation=("a", "=b")),
+            Part("text", "a"),
+            Part("math", "a"),
+        ))
         block = replace(self.block, rows=(row, row) + (self.row,) * 5)
         doc = Document(pages=(Page(blocks=(block,)),))
-        self.assertEqual(list(doc.ink_requests().items()), [
-            (("math", "a=b"), 2), (("math", "a"), 2), (("math", "=b"), 1),
-            (("text", "a"), 2), (("text", "Условие"), 4),
-        ])
+        self.assertEqual(
+            list(doc.ink_requests().items()),
+            [
+                (("math", "a=b"), 2),
+                (("math", "a"), 2),
+                (("math", "=b"), 1),
+                (("text", "a"), 2),
+                (("text", "Условие"), 4),
+            ],
+        )
 
     def test_pdf_plan_matches_reparsed_published_pages(self) -> None:
-        sections = [Section(f"B{i}", "calculation", lines=["word"]) for i in range(2)]
+        sections = [
+            Section(f"B{i}", "calculation", lines=["word"]) for i in range(2)
+        ]
         source = parse_marked_page(markup(1, sections, []), "draft")
-        cache = InkCache.model_validate({"items": {"text": {"word": [{"width": 30, "height": 18, "baseline": 12}]}}})
+        cache = InkCache.model_validate({
+            "items": {
+                "text": {"word": [{"width": 30, "height": 18, "baseline": 12}]}
+            }
+        })
         plan = paginate(source.blocks, cache, 42, 6, page_count=2)
         with TemporaryDirectory() as work:
             for number, section in enumerate(sections, 1):
-                Path(work, f"page_{number:02}.txt").write_text(markup(number, [section], []), encoding="utf-8")
+                Path(work, f"page_{number:02}.txt").write_text(
+                    markup(number, [section], []), encoding="utf-8"
+                )
             self.assertEqual(parse_sources(work), plan.document)
 
-    def test_invalid_figure_reports_its_declaration_without_validation_trace(self) -> None:
-        for option in ("side=full width_pct=33", "width_pct=nan", "after=unknown", "after=task_number"):
-            source = (f"// @page id=P format=A4\n// @figure id=F anchor=B {option}\n"
-                      "// @block id=B role=setup\nУсловие\n// @endblock")
-            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "^page.txt:2: ") as caught:
+    def test_invalid_figure_reports_its_declaration_without_validation_trace(
+        self,
+    ) -> None:
+        for option in (
+            "side=full width_pct=33",
+            "width_pct=nan",
+            "after=unknown",
+            "after=task_number",
+        ):
+            source = (
+                f"// @page id=P format=A4\n// @figure id=F anchor=B {option}\n"
+                "// @block id=B role=setup\nУсловие\n// @endblock"
+            )
+            with (
+                self.subTest(option=option),
+                self.assertRaisesRegex(ValueError, "^page.txt:2: ") as caught,
+            ):
                 parse_marked_page(source, "page.txt")
             self.assertNotIn("validation error", str(caught.exception))

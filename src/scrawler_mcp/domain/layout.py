@@ -8,8 +8,8 @@ from pydantic.dataclasses import dataclass
 from .content import VALUE
 from .document import Document, Page
 
-MIN_SIZE_FACTOR = .76
-MIN_DENSITY = .66
+MIN_SIZE_FACTOR = 0.76
+MIN_DENSITY = 0.66
 
 
 @dataclass(frozen=True, config=VALUE)

@@ -14,26 +14,64 @@ from scrawler_mcp.source import parse_row
 
 REVIEW_NAME = "pdf-review.json"
 REVIEW_VERSION = 1
-PLAIN_CHARS = frozenset(ascii_letters + digits +
-    ' {}^_=)(-+,|&/.[]<*:!>;?"#$%\'@\\~§«°·»½éóΔαβδλμπρτφЁАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЫЭЮЯ'
-    'абвгдежзийклмнопрстуфхцчшщъыьэюяёі—“„•₀₁₂ₓₜ№←↑→↓↔↻⇒⇔∀∃∈√∞∨≈≠≤①②③④⑤⑥⑦⑧⑩⑭⑱○♥✓')
+PLAIN_CHARS = frozenset(
+    ascii_letters
+    + digits
+    + " {}^_=)(-+,|&/.[]<*:!>;?\"#$%'@\\~§«°·»½éóΔαβδλμπρτφЁАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЫЭЮЯ"
+    "абвгдежзийклмнопрстуфхцчшщъыьэюяёі—“„•₀₁₂ₓₜ№←↑→↓↔↻⇒⇔∀∃∈√∞∨≈≠≤①②③④⑤⑥⑦⑧⑩⑭⑱○♥✓"
+)
 # The site model's text vocabulary differs from the formula model's glyph set.
 TYPOGRAPHY = str.maketrans({
-    "\u00a0": " ", "\u202f": " ", "‐": "-", "‑": "-", "–": "—", "“": '"', "”": '"', "„": '"',
-    "‘": "'", "’": "'", "…": "...", "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl",
+    "\u00a0": " ",
+    "\u202f": " ",
+    "‐": "-",
+    "‑": "-",
+    "–": "—",
+    "“": '"',
+    "”": '"',
+    "„": '"',
+    "‘": "'",
+    "’": "'",
+    "…": "...",
+    "ﬀ": "ff",
+    "ﬁ": "fi",
+    "ﬂ": "fl",
+    "ﬃ": "ffi",
+    "ﬄ": "ffl",
 })
-GREEK = dict(zip("αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΦΨΩ", (
-    "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon "
-    "phi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Phi Psi Omega"
-).split()))
+GREEK = dict(
+    zip(
+        "αβγδεζηθικλμνξπρστυφχψωΓΔΘΛΞΠΣΦΨΩ",
+        (
+            "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon "
+            "phi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Phi Psi Omega"
+        ).split(),
+    )
+)
 SYMBOLS = {
     **{char: "\\" + name + " " for char, name in GREEK.items()},
-    "±": r"\pm ", "∓": r"\mp ", "×": r"\times ", "÷": r"\div ", "⋅": r"\cdot ", "·": r"\cdot ",
-    "∙": r"\cdot ", "∞": r"\infty ", "≠": r"\ne ", "≤": r"\le ", "≥": r"\ge ", "≈": r"\approx ",
-    "−": "-", "′": "'", "→": r"\to ", "∈": r"\in ", "∉": r"\notin ",
+    "±": r"\pm ",
+    "∓": r"\mp ",
+    "×": r"\times ",
+    "÷": r"\div ",
+    "⋅": r"\cdot ",
+    "·": r"\cdot ",
+    "∙": r"\cdot ",
+    "∞": r"\infty ",
+    "≠": r"\ne ",
+    "≤": r"\le ",
+    "≥": r"\ge ",
+    "≈": r"\approx ",
+    "−": "-",
+    "′": "'",
+    "→": r"\to ",
+    "∈": r"\in ",
+    "∉": r"\notin ",
 }
 SUPERSCRIPTS = dict(zip("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ", "0123456789+-=()n"))
-SUBSCRIPTS = dict(zip("₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ", "0123456789+-=()aehijklmnoprstuvx"))
+SUBSCRIPTS = dict(
+    zip("₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ", "0123456789+-=()aehijklmnoprstuvx")
+)
 FUNCTIONS = "arcsin|arccos|arctan|sin|cos|tan|cot|exp|ln|log|Re|Im"
 OPERATOR = r"[+\-−±∓×÷⋅·∙=≠<>≤≥≈/→∈∉]"
 SUFFIX = "".join(SUPERSCRIPTS) + "".join(SUBSCRIPTS) + "°′"
@@ -43,8 +81,12 @@ INLINE_MATH = re.compile(
     rf"(?<![\w./@])(?:[+\-−±∓]\s*)?(?:(?:{FUNCTIONS})[ ]+)?{CHAIN}"
     rf"(?:\s*{OPERATOR}\s*(?:[+\-−±∓]\s*)?{CHAIN})*(?![\w/@]|\.[\w])"
 )
-SCRIPT_RUN = re.compile(rf"([{''.join(SUPERSCRIPTS)}]+)|([{''.join(SUBSCRIPTS)}]+)")
-STRONG_FORMULA = re.compile(rf"[{''.join(SYMBOLS)}{SUFFIX}=<>+]|(?:{FUNCTIONS})(?:\(| )")
+SCRIPT_RUN = re.compile(
+    rf"([{''.join(SUPERSCRIPTS)}]+)|([{''.join(SUBSCRIPTS)}]+)"
+)
+STRONG_FORMULA = re.compile(
+    rf"[{''.join(SYMBOLS)}{SUFFIX}=<>+]|(?:{FUNCTIONS})(?:\(| )"
+)
 FLAT_MATH = re.compile(r"[=+^_±∓×÷⋅∙≠≤≥≈−∫∮∂√∑∏∈∉∇∞→]|[\u2070-\u209f]")
 DELIMITER = re.compile(r"(?<!\\)\$")
 TEX_TOKEN = re.compile(r"\\(?:[A-Za-z]+|.)|[{}%]")
@@ -57,7 +99,9 @@ def _math_replacement(match):
         return value
     # Never typeset arbitrary Latin words that happened to be consumed as adjacent variables.
     words = re.findall(r"[A-Za-z]+", value)
-    if any(len(word) > 2 and not re.fullmatch(FUNCTIONS, word) for word in words):
+    if any(
+        len(word) > 2 and not re.fullmatch(FUNCTIONS, word) for word in words
+    ):
         return value
     if not _balanced(value, {"(": ")", "[": "]"}):
         return value
@@ -66,13 +110,23 @@ def _math_replacement(match):
     if not any(char.isalnum() or char == "∞" for char in value):
         return value
     value = "".join(SYMBOLS.get(char, char) for char in value)
-    value = re.sub(rf"\b({FUNCTIONS})(?=[( ])", lambda found: (
-        r"\operatorname{" + found[1] + r"}\," if found[1] in ("Re", "Im") else "\\" + found[1] + " "
-    ), value)
-    value = SCRIPT_RUN.sub(lambda found: (
-        "^{" + "".join(SUPERSCRIPTS[char] for char in found[1]) + "}" if found[1]
-        else "_{" + "".join(SUBSCRIPTS[char] for char in found[2]) + "}"
-    ), value)
+    value = re.sub(
+        rf"\b({FUNCTIONS})(?=[( ])",
+        lambda found: (
+            r"\operatorname{" + found[1] + r"}\,"
+            if found[1] in ("Re", "Im")
+            else "\\" + found[1] + " "
+        ),
+        value,
+    )
+    value = SCRIPT_RUN.sub(
+        lambda found: (
+            "^{" + "".join(SUPERSCRIPTS[char] for char in found[1]) + "}"
+            if found[1]
+            else "_{" + "".join(SUBSCRIPTS[char] for char in found[2]) + "}"
+        ),
+        value,
+    )
     return "$" + value.replace("°", r"^{\circ}").strip() + "$"
 
 
@@ -108,14 +162,27 @@ def _text_errors(text, *, check_flattened):
             continue
         for segment in segments[1::2]:
             tokens = [match[0] for match in TEX_TOKEN.finditer(segment)]
-            if not segment.strip() or not _balanced(tokens, {"{": "}"}) or "%" in tokens:
-                errors.append("Write a complete LaTeX formula inside each $…$ pair")
+            if (
+                not segment.strip()
+                or not _balanced(tokens, {"{": "}"})
+                or "%" in tokens
+            ):
+                errors.append(
+                    "Write a complete LaTeX formula inside each $…$ pair"
+                )
         plain = " ".join(segments[::2])
-        if check_flattened and (FLAT_MATH.search(plain) or ALWAYS_AMBIGUOUS.intersection(plain)):
-            errors.append("Possible formula lost its structure; transcribe the whole expression as LaTeX")
+        if check_flattened and (
+            FLAT_MATH.search(plain) or ALWAYS_AMBIGUOUS.intersection(plain)
+        ):
+            errors.append(
+                "Possible formula lost its structure; transcribe the whole expression as LaTeX"
+            )
         unsupported = sorted(set(plain) - PLAIN_CHARS)
         if unsupported:
-            errors.append("Text contains characters unsupported by the handwriting model: " + repr("".join(unsupported)))
+            errors.append(
+                "Text contains characters unsupported by the handwriting model: "
+                + repr("".join(unsupported))
+            )
         # parse_row controls formula splitting and special commands. The separate dollar check also handles old parsers.
         try:
             parse_row(line.replace(r"\$", "DOLLAR"))
@@ -125,7 +192,9 @@ def _text_errors(text, *, check_flattened):
 
 
 def _json_text(data):
-    return json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    return (
+        json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    )
 
 
 def _strict_object(pairs):
@@ -143,11 +212,15 @@ def _bad_constant(value):
 
 def _keys(data, expected, label):
     if not isinstance(data, dict) or set(data) != expected:
-        raise ValueError(f"{label} must contain exactly: {', '.join(sorted(expected))}")
+        raise ValueError(
+            f"{label} must contain exactly: {', '.join(sorted(expected))}"
+        )
 
 
 def _reference(extracted):
-    payload = json.dumps(extracted, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    payload = json.dumps(
+        extracted, ensure_ascii=False, sort_keys=True, allow_nan=False
+    )
     return sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -172,14 +245,25 @@ def _draft_page(page, work):
         if item["review_reasons"]:
             pending[item["id"]] = None
             ref["reasons"] = item["review_reasons"]
-            ref["crop"] = item.get("crop") or item.get("file") or _crop(work, page, item) or page.get("crop")
+            ref["crop"] = (
+                item.get("crop")
+                or item.get("file")
+                or _crop(work, page, item)
+                or page.get("crop")
+            )
             item["crop"] = ref["crop"]
         if item.get("kind_ambiguous"):
             ref["kind_ambiguous"] = True
         refs.append(ref)
     return {
-        "page": page["page"], "crop": page.get("crop"), "reasons": page["review_reasons"], "items": refs,
-        "confirmed": False, "order": [item["id"] for item in refs], "corrections": pending, "additions": [],
+        "page": page["page"],
+        "crop": page.get("crop"),
+        "reasons": page["review_reasons"],
+        "items": refs,
+        "confirmed": False,
+        "order": [item["id"] for item in refs],
+        "corrections": pending,
+        "additions": [],
     }
 
 
@@ -195,7 +279,10 @@ def _edited_text(value, label):
 
 def _apply_correction(item, correction, page, work):
     label = f"PDF review correction {item['id']}"
-    if not isinstance(correction, dict) or correction.get("kind") not in ("text", "figure"):
+    if not isinstance(correction, dict) or correction.get("kind") not in (
+        "text",
+        "figure",
+    ):
         raise ValueError(f"{label} needs kind=text or kind=figure")
     kind = correction["kind"]
     _keys(correction, {"kind", "text"} if kind == "text" else {"kind"}, label)
@@ -206,7 +293,9 @@ def _apply_correction(item, correction, page, work):
         item.pop("file", None)
     else:
         item.pop("text", None)
-        item["file"] = item.get("file") or item.get("crop") or _crop(work, page, item)
+        item["file"] = (
+            item.get("file") or item.get("crop") or _crop(work, page, item)
+        )
         if not item["file"]:
             raise ValueError(f"{label} has no figure crop")
     item.update(kind=kind, reviewed=True)
@@ -214,22 +303,48 @@ def _apply_correction(item, correction, page, work):
 
 def _addition(value, page, work):
     label = f"PDF review addition on page {page['page']}"
-    if not isinstance(value, dict) or value.get("kind") not in ("text", "figure"):
+    if not isinstance(value, dict) or value.get("kind") not in (
+        "text",
+        "figure",
+    ):
         raise ValueError(f"{label} needs kind=text or kind=figure")
     kind = value["kind"]
-    expected = {"id", "kind", "bbox", "text"} if kind == "text" else {"id", "kind", "bbox"}
+    expected = (
+        {"id", "kind", "bbox", "text"}
+        if kind == "text"
+        else {"id", "kind", "bbox"}
+    )
     _keys(value, expected, label)
     item_id = value["id"]
-    if not isinstance(item_id, str) or not re.fullmatch(rf"p{page['page']:03d}-a[0-9]{{3,}}", item_id):
-        raise ValueError(f"{label} needs an ID such as p{page['page']:03d}-a001")
+    if not isinstance(item_id, str) or not re.fullmatch(
+        rf"p{page['page']:03d}-a[0-9]{{3,}}", item_id
+    ):
+        raise ValueError(
+            f"{label} needs an ID such as p{page['page']:03d}-a001"
+        )
     bbox = value["bbox"]
-    if not isinstance(bbox, list) or len(bbox) != 4 or any(
-        type(coordinate) not in (int, float) or not isfinite(coordinate) for coordinate in bbox
+    if (
+        not isinstance(bbox, list)
+        or len(bbox) != 4
+        or any(
+            type(coordinate) not in (int, float) or not isfinite(coordinate)
+            for coordinate in bbox
+        )
     ):
         raise ValueError(f"{label} needs four finite bbox coordinates")
-    if not (0 <= bbox[0] < bbox[2] <= page["width"] and 0 <= bbox[1] < bbox[3] <= page["height"]):
-        raise ValueError(f"{label} bbox is outside the PDF page or has zero area")
-    item = {**value, "source": "review", "reviewed": True, "review_reasons": []}
+    if not (
+        0 <= bbox[0] < bbox[2] <= page["width"]
+        and 0 <= bbox[1] < bbox[3] <= page["height"]
+    ):
+        raise ValueError(
+            f"{label} bbox is outside the PDF page or has zero area"
+        )
+    item = {
+        **value,
+        "source": "review",
+        "reviewed": True,
+        "review_reasons": [],
+    }
     if kind == "text":
         item["text"] = _edited_text(value["text"], label)
     else:
@@ -241,12 +356,19 @@ def _addition(value, page, work):
 
 def _apply_review(review, draft, pages, work):
     _keys(review, set(draft), "PDF review")
-    if type(review["version"]) is not int or review["version"] != REVIEW_VERSION:
+    if (
+        type(review["version"]) is not int
+        or review["version"] != REVIEW_VERSION
+    ):
         raise ValueError("Unsupported PDF review version")
     if review["source_fingerprint"] != draft["source_fingerprint"]:
         raise ValueError("PDF review belongs to a different source extraction")
-    if not isinstance(review["pages"], list) or len(review["pages"]) != len(draft["pages"]):
-        raise ValueError("PDF review must include every page listed in the draft")
+    if not isinstance(review["pages"], list) or len(review["pages"]) != len(
+        draft["pages"]
+    ):
+        raise ValueError(
+            "PDF review must include every page listed in the draft"
+        )
     for record, initial in zip(review["pages"], draft["pages"]):
         page_number = initial["page"]
         label = f"PDF review page {page_number}"
@@ -255,31 +377,53 @@ def _apply_review(review, draft, pages, work):
             if _json_text(record[fixed]) != _json_text(initial[fixed]):
                 raise ValueError(f"{label} may not change {fixed}")
         if record["confirmed"] is not True:
-            raise ValueError(f"{label} requires confirmed=true after checking completeness and reading order")
+            raise ValueError(
+                f"{label} requires confirmed=true after checking completeness and reading order"
+            )
         page = pages[page_number]
         items = {item["id"]: item for item in page["items"]}
         corrections = record["corrections"]
-        if not isinstance(corrections, dict) or not set(initial["corrections"]) <= set(corrections) <= set(items):
-            raise ValueError(f"{label} corrections must cover all flagged regions and use only IDs on this page")
+        if not isinstance(corrections, dict) or not set(
+            initial["corrections"]
+        ) <= set(corrections) <= set(items):
+            raise ValueError(
+                f"{label} corrections must cover all flagged regions and use only IDs on this page"
+            )
         for item_id, correction in corrections.items():
             _apply_correction(items[item_id], correction, page, work)
         additions = record["additions"]
-        if not isinstance(additions, list) or (additions and not page["review_reasons"]):
-            raise ValueError(f"{label} allows additions only when the extraction flagged the page itself")
+        if not isinstance(additions, list) or (
+            additions and not page["review_reasons"]
+        ):
+            raise ValueError(
+                f"{label} allows additions only when the extraction flagged the page itself"
+            )
         for addition in additions:
             item = _addition(addition, page, work)
-            if item["id"] in items or any(item["bbox"] == other["bbox"] for other in items.values()):
-                raise ValueError(f"{label} has a duplicate addition: {item['id']}")
+            if item["id"] in items or any(
+                item["bbox"] == other["bbox"] for other in items.values()
+            ):
+                raise ValueError(
+                    f"{label} has a duplicate addition: {item['id']}"
+                )
             items[item["id"]] = item
         order = record["order"]
-        if (not isinstance(order, list) or len(order) != len(items) or
-            not all(isinstance(item_id, str) for item_id in order) or set(order) != set(items)):
-            raise ValueError(f"{label} order must list every item on the page exactly once")
+        if (
+            not isinstance(order, list)
+            or len(order) != len(items)
+            or not all(isinstance(item_id, str) for item_id in order)
+            or set(order) != set(items)
+        ):
+            raise ValueError(
+                f"{label} order must list every item on the page exactly once"
+            )
         page["items"] = [items[item_id] for item_id in order]
         page["reviewed"] = True
 
 
-def prepare_content(extracted: dict, work: Path, review_file: Path | None = None) -> dict:
+def prepare_content(
+    extracted: dict, work: Path, review_file: Path | None = None
+) -> dict:
     """Normalize extracted text and require explicit decisions for uncertain regions."""
     content = deepcopy(extracted)
     flagged = []
@@ -291,26 +435,44 @@ def prepare_content(extracted: dict, work: Path, review_file: Path | None = None
             if item["kind"] == "text":
                 item["extracted_text"] = item["text"]
                 item["text"] = _normalize(item["text"])
-                reasons.extend(_text_errors(item["text"], check_flattened=True))
+                reasons.extend(
+                    _text_errors(item["text"], check_flattened=True)
+                )
             if item.get("kind_ambiguous") and not reasons:
                 reasons.append("Check whether the region is text or a figure")
             item["review_reasons"] = list(dict.fromkeys(reasons))
-        if page["review_reasons"] or any(item["review_reasons"] for item in page["items"]):
+        if page["review_reasons"] or any(
+            item["review_reasons"] for item in page["items"]
+        ):
             flagged.append(_draft_page(page, work))
     if extracted.get("review_required") and not flagged:
-        raise ValueError("PDF extraction requested review without identifying any pages or regions")
+        raise ValueError(
+            "PDF extraction requested review without identifying any pages or regions"
+        )
     content["review_required"] = bool(flagged)
     if not flagged and review_file is None:
         return content
-    draft = {"version": REVIEW_VERSION, "source_fingerprint": _reference(extracted), "pages": flagged}
+    draft = {
+        "version": REVIEW_VERSION,
+        "source_fingerprint": _reference(extracted),
+        "pages": flagged,
+    }
     if flagged:
         draft_path = work / REVIEW_NAME
         if not draft_path.exists():
             draft_path.write_text(_json_text(draft), encoding="utf-8")
         content["review_file"] = REVIEW_NAME
     if review_file is not None:
-        review = json.loads(review_file.read_text(encoding="utf-8-sig"), object_pairs_hook=_strict_object,
-                            parse_constant=_bad_constant)
-        _apply_review(review, draft, {page["page"]: page for page in content["pages"]}, work)
+        review = json.loads(
+            review_file.read_text(encoding="utf-8-sig"),
+            object_pairs_hook=_strict_object,
+            parse_constant=_bad_constant,
+        )
+        _apply_review(
+            review,
+            draft,
+            {page["page"]: page for page in content["pages"]},
+            work,
+        )
         content["review_required"] = False
     return content

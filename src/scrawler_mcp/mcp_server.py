@@ -16,11 +16,22 @@ from uuid import uuid4
 
 from anyio import CancelScope
 from mcp.server.fastmcp import FastMCP, Image
-from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
+from mcp.types import (
+    CallToolResult,
+    ImageContent,
+    TextContent,
+    ToolAnnotations,
+)
 from PIL import Image as PillowImage
 from pydantic import Field
 
-from scrawler_mcp.runtime import ROOT, TOOLS, environment_python, search_path, tool_path
+from scrawler_mcp.runtime import (
+    ROOT,
+    TOOLS,
+    environment_python,
+    search_path,
+    tool_path,
+)
 from scrawler_mcp.source import parse_marked_page
 
 
@@ -33,8 +44,14 @@ CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]")
 GENERATION_LOCK = asyncio.Lock()
 
 PageText = Annotated[str, Field(min_length=1, max_length=100_000)]
-Pages = Annotated[list[PageText], Field(min_length=1, max_length=MAX_PAGES,
-                                        description="One fully marked A4 TXT source per array item, in page order.")]
+Pages = Annotated[
+    list[PageText],
+    Field(
+        min_length=1,
+        max_length=MAX_PAGES,
+        description="One fully marked A4 TXT source per array item, in page order.",
+    ),
+]
 
 
 class ValidationResult(TypedDict):
@@ -84,7 +101,9 @@ def validate_sources(pages: list[str]) -> list[str]:
         name = source_name(index)
         try:
             if CONTROL.search(page):
-                raise ValueError(f"{name}: source contains a control character or invalid Unicode")
+                raise ValueError(
+                    f"{name}: source contains a control character or invalid Unicode"
+                )
             parse_marked_page(page, name)
         except (ValueError, RecursionError) as exc:
             errors.append(str(exc))
@@ -100,27 +119,42 @@ def validate_pages(pages: Pages) -> ValidationResult:
 
 def reference_files(name: str | None) -> tuple[str, Path, bytes]:
     references = ROOT / "references"
-    if name is not None and (not REFERENCE_NAME.fullmatch(name) or Path(name).is_reserved()):
-        raise ValueError("reference_name must be a simple base name from references/ without an extension.")
+    if name is not None and (
+        not REFERENCE_NAME.fullmatch(name) or Path(name).is_reserved()
+    ):
+        raise ValueError(
+            "reference_name must be a simple base name from references/ without an extension."
+        )
     sample = name or "my_line"
     npy = references / f"{sample}.npy"
     txt = references / f"{sample}.txt"
     if name is not None or (npy.is_file() and txt.is_file()):
-        if any(not path.is_file() or path.resolve().parent != references.resolve() for path in (npy, txt)):
-            raise ValueError(f"Expected references/{sample}.npy and references/{sample}.txt under references/.")
+        if any(
+            not path.is_file() or path.resolve().parent != references.resolve()
+            for path in (npy, txt)
+        ):
+            raise ValueError(
+                f"Expected references/{sample}.npy and references/{sample}.txt under references/."
+            )
         transcription = txt.read_bytes()
         if not transcription.decode("utf-8-sig").strip():
-            raise ValueError(f"The UTF-8 transcription references/{sample}.txt is empty.")
+            raise ValueError(
+                f"The UTF-8 transcription references/{sample}.txt is empty."
+            )
         return ("personal" if name is None else "custom"), npy, transcription
 
     examples = ROOT / "model" / "examples"
     npy, metadata = examples / "ref_hwr200.npy", examples / "ref_hwr200.json"
     if not npy.is_file() or not metadata.is_file():
-        raise ValueError("No complete references/my_line pair or upstream model/examples/ref_hwr200 sample was found.")
+        raise ValueError(
+            "No complete references/my_line pair or upstream model/examples/ref_hwr200 sample was found."
+        )
     document = json.loads(metadata.read_text(encoding="utf-8-sig"))
     text = document.get("text") if isinstance(document, dict) else None
     if not isinstance(text, str) or not text.strip():
-        raise ValueError("The public HWR200 sample is missing its transcription.")
+        raise ValueError(
+            "The public HWR200 sample is missing its transcription."
+        )
     return "public_hwr200", npy, text.encode("utf-8")
 
 
@@ -132,19 +166,26 @@ def generator_path() -> list[str]:
     if tool_path("uv") is None:
         missing.append("uv")
     if missing:
-        raise RuntimeError(f"Missing {', '.join(missing)}. Follow docs/setup.md to prepare the generator.")
+        raise RuntimeError(
+            f"Missing {', '.join(missing)}. Follow docs/setup.md to prepare the generator."
+        )
     return [sys.executable, "-X", "utf8", str(TOOLS / "generate.py")]
 
 
 # The generator runs in its own process group, so that a timeout stops it together with the model and export.
-PROCESS_OPTIONS = ({"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32"
-                   else {"start_new_session": True})
+PROCESS_OPTIONS = (
+    {"creationflags": subprocess.CREATE_NO_WINDOW}
+    if sys.platform == "win32"
+    else {"start_new_session": True}
+)
 
 
 def generations_dir() -> Path:
     directory = ROOT / "generations"
     if directory.resolve() != directory:
-        raise ValueError("generations/ must be located directly inside the Scrawler checkout.")
+        raise ValueError(
+            "generations/ must be located directly inside the Scrawler checkout."
+        )
     return directory
 
 
@@ -153,7 +194,9 @@ def create_job(title: str) -> Path:
     base.mkdir(exist_ok=True)
     label = re.sub(r"[^\w-]+", "_", title.strip()).strip("_-")[:40] or "pages"
     while True:
-        job = base / f"{date.today().isoformat()}_mcp_{label}_{uuid4().hex[:12]}"
+        job = (
+            base / f"{date.today().isoformat()}_mcp_{label}_{uuid4().hex[:12]}"
+        )
         try:
             job.mkdir()
             return job
@@ -165,11 +208,17 @@ async def stop_generation(process: asyncio.subprocess.Process) -> None:
     with CancelScope(shield=True):
         if process.returncode is None:
             if sys.platform == "win32":
-                taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/taskkill.exe"
+                taskkill = (
+                    Path(os.environ.get("SystemRoot", r"C:\Windows"))
+                    / "System32/taskkill.exe"
+                )
                 try:
                     await asyncio.to_thread(
-                        subprocess.run, [str(taskkill), "/T", "/F", "/PID", str(process.pid)],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+                        subprocess.run,
+                        [str(taskkill), "/T", "/F", "/PID", str(process.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
                         creationflags=subprocess.CREATE_NO_WINDOW,
                     )
                 except (OSError, subprocess.TimeoutExpired):
@@ -192,11 +241,18 @@ def kill_group(pid: int) -> None:
         pass
 
 
-async def run_generator(command: list[str], log_path: Path, timeout: int) -> int:
+async def run_generator(
+    command: list[str], log_path: Path, timeout: int
+) -> int:
     environment = dict(os.environ, PYTHONUTF8="1", PATH=search_path())
     with log_path.open("wb") as log:
         process = await asyncio.create_subprocess_exec(
-            *command, cwd=ROOT, env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            *command,
+            cwd=ROOT,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
             **PROCESS_OPTIONS,
         )
         try:
@@ -212,10 +268,22 @@ def log_summary(log_path: Path, *, include_tail: bool = False) -> dict:
     with log_path.open("rb") as stream:
         stream.seek(max(0, log_path.stat().st_size - 16384))
         log = stream.read().decode("utf-8", errors="replace")
-    lines = [re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip() for line in log.splitlines()]
-    unchecked = next((line.split(":", 1)[1].split() for line in reversed(lines)
-                      if line.startswith("Symbols the classifier does not check:")), [])
-    summary = {"summary": next((line for line in reversed(lines) if line), ""), "unchecked_symbols": unchecked}
+    lines = [
+        re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line).strip()
+        for line in log.splitlines()
+    ]
+    unchecked = next(
+        (
+            line.split(":", 1)[1].split()
+            for line in reversed(lines)
+            if line.startswith("Symbols the classifier does not check:")
+        ),
+        [],
+    )
+    summary = {
+        "summary": next((line for line in reversed(lines) if line), ""),
+        "unchecked_symbols": unchecked,
+    }
     if include_tail:
         summary["log_tail"] = "\n".join(line for line in lines if line)[-4000:]
     return summary
@@ -223,55 +291,102 @@ def log_summary(log_path: Path, *, include_tail: bool = False) -> dict:
 
 def result(data: dict, *, error: bool = False) -> CallToolResult:
     return CallToolResult(
-        isError=error, structuredContent=data,
-        content=[TextContent(type="text", text=json.dumps(data, ensure_ascii=False))],
+        isError=error,
+        structuredContent=data,
+        content=[
+            TextContent(type="text", text=json.dumps(data, ensure_ascii=False))
+        ],
     )
 
 
-def finish(job: Path, data: dict, count: int, check_only: bool) -> CallToolResult:
+def finish(
+    job: Path, data: dict, count: int, check_only: bool
+) -> CallToolResult:
     work, output = job / "work", job / "output"
-    report_path = work / ("layout-check.json" if check_only else "layout-report.json")
+    report_path = work / (
+        "layout-check.json" if check_only else "layout-report.json"
+    )
     report = json.loads(report_path.read_text(encoding="utf-8"))
     if len(report["pages"]) != count:
         raise ValueError(f"Expected {count} pages in {report_path.name}.")
     checked = {"report_path": str(report_path), "report": report}
     if check_only:
-        return result({**data, **checked, "status": "checked", "visual_review": "not_rendered"})
+        return result({
+            **data,
+            **checked,
+            "status": "checked",
+            "visual_review": "not_rendered",
+        })
     pages_pdf = output / "pages.pdf"
-    pages = [{extension: str(output / f"page{n}.{extension}") for extension in ("png", "svg", "pdf")}
-             for n in range(1, count + 1)]
-    expected = {pages_pdf, *(Path(path) for page in pages for path in page.values())}
-    if not output.is_dir() or set(output.iterdir()) != expected or any(
-        not path.is_file() or not path.stat().st_size for path in expected
+    pages = [
+        {
+            extension: str(output / f"page{n}.{extension}")
+            for extension in ("png", "svg", "pdf")
+        }
+        for n in range(1, count + 1)
+    ]
+    expected = {
+        pages_pdf,
+        *(Path(path) for page in pages for path in page.values()),
+    }
+    if (
+        not output.is_dir()
+        or set(output.iterdir()) != expected
+        or any(
+            not path.is_file() or not path.stat().st_size for path in expected
+        )
     ):
-        raise ValueError("The output directory does not contain the complete set of A4 exports.")
-    sheets = [(int(match[1] or 1), str(path)) for path in work.iterdir()
-              if (match := REVIEW_PNG.fullmatch(path.name)) and path.is_file()]
-    return result({**data, **checked, "status": "generated", "output_dir": str(output),
-                   "pages_pdf": str(pages_pdf), "page_files": pages,
-                   "review_sheets": [path for _, path in sorted(sheets)], "visual_review": "pending"})
+        raise ValueError(
+            "The output directory does not contain the complete set of A4 exports."
+        )
+    sheets = [
+        (int(match[1] or 1), str(path))
+        for path in work.iterdir()
+        if (match := REVIEW_PNG.fullmatch(path.name)) and path.is_file()
+    ]
+    return result({
+        **data,
+        **checked,
+        "status": "generated",
+        "output_dir": str(output),
+        "pages_pdf": str(pages_pdf),
+        "page_files": pages,
+        "review_sheets": [path for _, path in sorted(sheets)],
+        "visual_review": "pending",
+    })
 
 
 @server.tool(annotations=ToolAnnotations(destructiveHint=False))
 async def generate_pages(
     pages: Pages,
     title: Annotated[str, Field(min_length=1, max_length=120)] = "pages",
-    seed: Annotated[int, Field(strict=True, ge=-2**31, le=2**31 - 1)] = 42,
+    seed: Annotated[int, Field(strict=True, ge=-(2**31), le=2**31 - 1)] = 42,
     margin_mm: Annotated[float, Field(ge=5, le=15, allow_inf_nan=False)] = 6,
     check_seeds: Annotated[int, Field(strict=True, ge=0, le=30)] = 0,
     check_only: bool = False,
-    reference_name: Annotated[str | None, Field(description="Base name of a prepared NPY/TXT pair in references/.")] = None,
+    reference_name: Annotated[
+        str | None,
+        Field(
+            description="Base name of a prepared NPY/TXT pair in references/."
+        ),
+    ] = None,
     timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=3600)] = 600,
 ) -> CallToolResult:
     """Run Scrawler locally in a new job. Check layout only or export A4 PNG, SVG and PDF."""
     errors = validate_sources(pages)
     if errors:
-        return result({"status": "error", "code": "invalid_source", "errors": errors}, error=True)
+        return result(
+            {"status": "error", "code": "invalid_source", "errors": errors},
+            error=True,
+        )
     try:
         generator = generator_path()
         reference_kind, npy, transcription = reference_files(reference_name)
     except (RuntimeError, OSError, ValueError) as exc:
-        return result({"status": "error", "code": "setup_error", "message": str(exc)}, error=True)
+        return result(
+            {"status": "error", "code": "setup_error", "message": str(exc)},
+            error=True,
+        )
 
     async with GENERATION_LOCK:
         data = {}
@@ -287,29 +402,83 @@ async def generate_pages(
             shutil.copyfile(npy, reference / "sample.npy")
             (reference / "sample.txt").write_bytes(transcription)
             log = work / "generation.log"
-            command = [*generator, "--input", *map(str, paths), "--seed", str(seed), "--margin-mm", str(margin_mm),
-                       "--check-seeds", str(check_seeds),
-                       "--reference", str(reference / "sample.npy"), "--reference-text", str(reference / "sample.txt")]
+            command = [
+                *generator,
+                "--input",
+                *map(str, paths),
+                "--seed",
+                str(seed),
+                "--margin-mm",
+                str(margin_mm),
+                "--check-seeds",
+                str(check_seeds),
+                "--reference",
+                str(reference / "sample.npy"),
+                "--reference-text",
+                str(reference / "sample.txt"),
+            ]
             if check_only:
                 command.append("--check-only")
-            data.update(source_paths=[str(path) for path in paths], log_path=str(log),
-                        reference={"kind": reference_kind, "name": npy.stem})
-            (work / "request.json").write_text(json.dumps({**data, "title": title, "seed": seed,
-                                                           "margin_mm": margin_mm, "check_seeds": check_seeds,
-                                                           "check_only": check_only, "timeout_seconds": timeout_seconds,
-                                                           "command": command}, ensure_ascii=False, indent=2), encoding="utf-8")
+            data.update(
+                source_paths=[str(path) for path in paths],
+                log_path=str(log),
+                reference={"kind": reference_kind, "name": npy.stem},
+            )
+            (work / "request.json").write_text(
+                json.dumps(
+                    {
+                        **data,
+                        "title": title,
+                        "seed": seed,
+                        "margin_mm": margin_mm,
+                        "check_seeds": check_seeds,
+                        "check_only": check_only,
+                        "timeout_seconds": timeout_seconds,
+                        "command": command,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
             try:
                 exit_code = await run_generator(command, log, timeout_seconds)
             except TimeoutError:
-                return result({**data, **log_summary(log, include_tail=True), "status": "error", "code": "timeout",
-                               "message": f"Scrawler exceeded {timeout_seconds} seconds."}, error=True)
-            data.update(log_summary(log, include_tail=bool(exit_code)), exit_code=exit_code)
+                return result(
+                    {
+                        **data,
+                        **log_summary(log, include_tail=True),
+                        "status": "error",
+                        "code": "timeout",
+                        "message": f"Scrawler exceeded {timeout_seconds} seconds.",
+                    },
+                    error=True,
+                )
+            data.update(
+                log_summary(log, include_tail=bool(exit_code)),
+                exit_code=exit_code,
+            )
             if exit_code:
-                return result({**data, "status": "error", "code": "generation_failed",
-                               "message": "generate.py returned an error. See generation.log."}, error=True)
+                return result(
+                    {
+                        **data,
+                        "status": "error",
+                        "code": "generation_failed",
+                        "message": "generate.py returned an error. See generation.log.",
+                    },
+                    error=True,
+                )
             return finish(job, data, len(paths), check_only)
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            return result({**data, "status": "error", "code": "job_error", "message": str(exc)}, error=True)
+            return result(
+                {
+                    **data,
+                    "status": "error",
+                    "code": "job_error",
+                    "message": str(exc),
+                },
+                error=True,
+            )
 
 
 def artifact_png(job_id: str, filename: str) -> Path:
@@ -320,18 +489,27 @@ def artifact_png(job_id: str, filename: str) -> Path:
     elif REVIEW_PNG.fullmatch(filename):
         folder = "work"
     else:
-        raise ValueError("Use a generated page PNG or review-sheet PNG file name.")
+        raise ValueError(
+            "Use a generated page PNG or review-sheet PNG file name."
+        )
     path = generations_dir() / job_id / folder / filename
     if path.resolve() != path or not path.is_file():
         raise ValueError("The PNG was not found in that job.")
     return path
 
 
-@server.tool(annotations=ToolAnnotations(readOnlyHint=True), structured_output=False)
+@server.tool(
+    annotations=ToolAnnotations(readOnlyHint=True), structured_output=False
+)
 def inspect_image(
     job_id: str,
     filename: str,
-    box: Annotated[tuple[int, int, int, int] | None, Field(description="Pixel bounds [left, top, right, bottom] in the original PNG.")] = None,
+    box: Annotated[
+        tuple[int, int, int, int] | None,
+        Field(
+            description="Pixel bounds [left, top, right, bottom] in the original PNG."
+        ),
+    ] = None,
     max_side: Annotated[int, Field(strict=True, ge=400, le=2400)] = 2000,
 ) -> list[TextContent | ImageContent]:
     """Return one generated PNG to the MCP client, optionally cropped for visual review."""
@@ -340,13 +518,19 @@ def inspect_image(
         width, height = image.size
         if box is not None:
             left, top, right, bottom = box
-            if not (0 <= left < right <= width and 0 <= top < bottom <= height):
-                raise ValueError(f"Crop must be nonempty and fit inside {width} × {height} pixels.")
+            if not (
+                0 <= left < right <= width and 0 <= top < bottom <= height
+            ):
+                raise ValueError(
+                    f"Crop must be nonempty and fit inside {width} × {height} pixels."
+                )
             image = image.crop(box)
         image.thumbnail((max_side, max_side), PillowImage.Resampling.LANCZOS)
         with io.BytesIO() as data:
             image.save(data, format="PNG")
-            preview = Image(data=data.getvalue(), format="png").to_image_content()
+            preview = Image(
+                data=data.getvalue(), format="png"
+            ).to_image_content()
     caption = f"{filename} · original {width} × {height} px · crop {list(box) if box else 'full'}"
     return [TextContent(type="text", text=caption), preview]
 

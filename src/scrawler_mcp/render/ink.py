@@ -21,19 +21,42 @@ from scrawler.style_encoder import load_style_net, style_vector
 from scrawler.text_model import TextModel
 from write_pages import x_height
 
-from scrawler_mcp.render.legibility import CLEAR, FAR, Guard, cells_of, clearance, oval, partition
+from scrawler_mcp.render.legibility import (
+    CLEAR,
+    FAR,
+    Guard,
+    cells_of,
+    clearance,
+    oval,
+    partition,
+)
 
 # Explicit pen trajectories for signs that are easy to confuse in a small index.
 SIGNS = {
     "1": [[(0.08, 0.27), (0.64, 0.06), (0.63, 0.25), (0.44, 0.98)]],
     "−": [[(0.02, 0.60), (0.31, 0.57), (0.68, 0.48), (0.99, 0.44)]],
-    "+": [[(0.04, 0.49), (0.48, 0.47), (0.95, 0.51)], [(0.53, 0.03), (0.50, 0.53), (0.49, 0.96)]],
-    "±": [[(0.04, 0.34), (0.54, 0.33), (0.95, 0.35)], [(0.52, 0.03), (0.50, 0.33), (0.49, 0.65)],
-          [(0.05, 0.97), (0.50, 0.95), (0.95, 0.96)]],
-    "∓": [[(0.05, 0.05), (0.50, 0.03), (0.95, 0.04)], [(0.04, 0.65), (0.54, 0.64), (0.95, 0.67)],
-          [(0.52, 0.35), (0.50, 0.65), (0.49, 0.97)]],
-    "=": [[(0.04, 0.22), (0.46, 0.16), (0.96, 0.18)], [(0.06, 0.80), (0.51, 0.77), (0.92, 0.79)]],
-    "!": [[(0.54, 0.02), (0.47, 0.39), (0.43, 0.70)], [(0.43, 0.95), (0.43, 0.99)]],
+    "+": [
+        [(0.04, 0.49), (0.48, 0.47), (0.95, 0.51)],
+        [(0.53, 0.03), (0.50, 0.53), (0.49, 0.96)],
+    ],
+    "±": [
+        [(0.04, 0.34), (0.54, 0.33), (0.95, 0.35)],
+        [(0.52, 0.03), (0.50, 0.33), (0.49, 0.65)],
+        [(0.05, 0.97), (0.50, 0.95), (0.95, 0.96)],
+    ],
+    "∓": [
+        [(0.05, 0.05), (0.50, 0.03), (0.95, 0.04)],
+        [(0.04, 0.65), (0.54, 0.64), (0.95, 0.67)],
+        [(0.52, 0.35), (0.50, 0.65), (0.49, 0.97)],
+    ],
+    "=": [
+        [(0.04, 0.22), (0.46, 0.16), (0.96, 0.18)],
+        [(0.06, 0.80), (0.51, 0.77), (0.92, 0.79)],
+    ],
+    "!": [
+        [(0.54, 0.02), (0.47, 0.39), (0.43, 0.70)],
+        [(0.43, 0.95), (0.43, 0.99)],
+    ],
 }
 
 NEURAL_SIGNS = ("∫", "√", "[", "]", "–")
@@ -41,27 +64,91 @@ LOGARITHM_LETTERS = ("L", "l", "o", "g")
 LOG_SHAPES = 6  # shapes kept for every letter of Log and log
 LOG_BATCH = 48  # samples per round for a letter that still has fewer shapes
 LOG_ROUNDS = 10  # rounds at most: a closed o is rare in some hands
-SCREENED = {"q": 12}  # letters drawn only from samples whose shape reads as the letter; shapes kept
-SCRIPT_DIGIT = 1.0  # a digit in a superscript or subscript keeps MathJax's script scale
+SCREENED = {
+    "q": 12
+}  # letters drawn only from samples whose shape reads as the letter; shapes kept
+SCRIPT_DIGIT = (
+    1.0  # a digit in a superscript or subscript keeps MathJax's script scale
+)
 TEXT_RETRIES = 6  # more batches of four attempts while a text line is not read as its text
 FORMULA_ATTEMPTS = 4  # a formula is drawn again with other random numbers while a symbol stays doubtful
-DOUBT = {"forced": 4, "touch": 4, "unmapped": 6, "fallback": 2, "no clean sample": 1, "weak": 1,
-         "letter moved": 1}  # a letter from a screened sample had ink over it and was moved far: worth another draw
-HARMLESS = {"ε", "′"}  # the classifier is never sure of these, and they read fine: shown, not redrawn
+DOUBT = {
+    "forced": 4,
+    "touch": 4,
+    "unmapped": 6,
+    "fallback": 2,
+    "no clean sample": 1,
+    "weak": 1,
+    "letter moved": 1,
+}  # a letter from a screened sample had ink over it and was moved far: worth another draw
+HARMLESS = {
+    "ε",
+    "′",
+}  # the classifier is never sure of these, and they read fine: shown, not redrawn
 
 # Pen trajectories for a letter of Log or log when the model gave no readable sample of it.
 FALLBACK_LETTERS = {
-    "L": [[(0.34, 0.03), (0.27, 0.36), (0.22, 0.70), (0.20, 0.95), (0.44, 0.93), (0.68, 0.88), (0.90, 0.81)]],
+    "L": [
+        [
+            (0.34, 0.03),
+            (0.27, 0.36),
+            (0.22, 0.70),
+            (0.20, 0.95),
+            (0.44, 0.93),
+            (0.68, 0.88),
+            (0.90, 0.81),
+        ]
+    ],
     "o": [oval(0.5, 0.5, 0.42, 0.47)],
-    "g": [[(0.78, 0.17), (0.62, 0.05), (0.42, 0.07), (0.29, 0.21), (0.26, 0.38), (0.35, 0.52), (0.54, 0.55), (0.72, 0.46),
-           (0.79, 0.30), (0.78, 0.72), (0.75, 0.98), (0.65, 1.12), (0.49, 1.15), (0.37, 1.09)]],
-    "l": [[(0.54, 0.02), (0.45, 0.22), (0.37, 0.52), (0.31, 0.80), (0.34, 0.94), (0.45, 1.00), (0.59, 0.98)]],
+    "g": [
+        [
+            (0.78, 0.17),
+            (0.62, 0.05),
+            (0.42, 0.07),
+            (0.29, 0.21),
+            (0.26, 0.38),
+            (0.35, 0.52),
+            (0.54, 0.55),
+            (0.72, 0.46),
+            (0.79, 0.30),
+            (0.78, 0.72),
+            (0.75, 0.98),
+            (0.65, 1.12),
+            (0.49, 1.15),
+            (0.37, 1.09),
+        ]
+    ],
+    "l": [
+        [
+            (0.54, 0.02),
+            (0.45, 0.22),
+            (0.37, 0.52),
+            (0.31, 0.80),
+            (0.34, 0.94),
+            (0.45, 1.00),
+            (0.59, 0.98),
+        ]
+    ],
 }
 
 # What the recogniser reads instead of a letter. Apart from markup these are the same to the eye.
 LOOK_ALIKE = str.maketrans({
-    "u": "и", "0": "о", "o": "о", "a": "а", "e": "е", "c": "с", "p": "р", "x": "х", "y": "у", "k": "к",
-    "b": "в", "t": "т", "h": "н", "m": "м", "3": "з", "6": "б",
+    "u": "и",
+    "0": "о",
+    "o": "о",
+    "a": "а",
+    "e": "е",
+    "c": "с",
+    "p": "р",
+    "x": "х",
+    "y": "у",
+    "k": "к",
+    "b": "в",
+    "t": "т",
+    "h": "н",
+    "m": "м",
+    "3": "з",
+    "6": "б",
 })
 
 
@@ -82,7 +169,7 @@ def varied_strokes(char, glyph_index, box, seed):
         # slight slope, bow and size change for horizontal signs such as '='.
         nx = x + lean * (y - 0.5) + bow * np.sin(np.pi * y)
         ny = y + tilt * (x - 0.5) + 0.3 * bow * np.sin(np.pi * x)
-        ny += top * (1 - y) ** 3 + bottom * y ** 3
+        ny += top * (1 - y) ** 3 + bottom * y**3
         points[:, 0] = 0.5 + (nx - 0.5) * width_scale
         points[:, 1] = 0.5 + (ny - 0.5) * height_scale
     return strokes
@@ -95,36 +182,50 @@ def radical_parts(path):
     height = np.ptp(y)
     if not 1 <= valley < len(path) - 5 or y[valley] - y[0] < 0.13 * height:
         return None
-    rail_level = np.median(y[-max(3, len(y) // 5):])
-    joints = np.flatnonzero(y[valley + 1:-3] <= rail_level + 0.08 * height)
+    rail_level = np.median(y[-max(3, len(y) // 5) :])
+    joints = np.flatnonzero(y[valley + 1 : -3] <= rail_level + 0.08 * height)
     if not len(joints):
         return None
     joint = valley + 1 + joints[0]
-    hook, rail = path[:joint + 1], path[joint:]
+    hook, rail = path[: joint + 1], path[joint:]
     if not x[0] < x[valley] < x[joint] < x[-1]:
         return None
     hook_width = np.ptp(hook[:, 0])
-    if x[joint] - x[valley] < 0.30 * hook_width or x[:joint].max() - x[joint] > 0.02 * hook_width:
+    if (
+        x[joint] - x[valley] < 0.30 * hook_width
+        or x[:joint].max() - x[joint] > 0.02 * hook_width
+    ):
         return None
-    if np.ptp(rail[:, 1]) > 0.24 * height or x[-1] - x[joint] < 0.17 * np.ptp(x):
+    if np.ptp(rail[:, 1]) > 0.24 * height or x[-1] - x[joint] < 0.17 * np.ptp(
+        x
+    ):
         return None
-    if np.ptp(rail[:, 1]) <= 0 or np.any(np.diff(rail[:, 0]) < -0.035 * np.ptp(rail[:, 0])):
+    if np.ptp(rail[:, 1]) <= 0 or np.any(
+        np.diff(rail[:, 0]) < -0.035 * np.ptp(rail[:, 0])
+    ):
         return None
     # Some samples start with a small horizontal lead-in before the descent.
-    descent = np.flatnonzero(y[:valley + 1] >= y[0] + 0.025 * height)
-    return hook[max(0, descent[0] - 1):], rail
+    descent = np.flatnonzero(y[: valley + 1] >= y[0] + 0.025 * height)
+    return hook[max(0, descent[0] - 1) :], rail
 
 
 def neural_shape(char, strokes):
     """Keep Scrawler pen paths with the geometry required for this sign."""
-    paths = [np.asarray(stroke, dtype=float)[:, :2] for stroke in strokes if len(stroke) >= 5]
+    paths = [
+        np.asarray(stroke, dtype=float)[:, :2]
+        for stroke in strokes
+        if len(stroke) >= 5
+    ]
     paths = [path for path in paths if np.isfinite(path).all()]
     if not paths:
         return None
     # The radical itself starts at the left. Additional strokes can be a
     # spurious radicand from the training samples and belong outside the mark.
-    path = (min(paths, key=lambda p: p[:, 0].min()) if char == "√"
-            else max(paths, key=lambda p: np.linalg.norm(np.ptp(p, axis=0))))
+    path = (
+        min(paths, key=lambda p: p[:, 0].min())
+        if char == "√"
+        else max(paths, key=lambda p: np.linalg.norm(np.ptp(p, axis=0)))
+    )
     if char in ("√", "–") and path[0, 0] > path[-1, 0]:
         path = path[::-1]
     if char in ("∫", "[", "]") and path[0, 1] > path[-1, 1]:
@@ -153,9 +254,16 @@ def neural_shape(char, strokes):
             bottom_arm = np.max(direction * (x[-1] - x[y > y[-1] - 0.16]))
             if min(top_arm, bottom_arm) < 0.57:
                 return None
-            if min(direction * (x[0] - middle), direction * (x[-1] - middle)) < 0.35:
+            if (
+                min(direction * (x[0] - middle), direction * (x[-1] - middle))
+                < 0.35
+            ):
                 return None
-        elif not (x[0] > middle > x[-1] and np.argmin(y) > 0 and np.argmax(y) < len(y) - 1):
+        elif not (
+            x[0] > middle > x[-1]
+            and np.argmin(y) > 0
+            and np.argmax(y) < len(y) - 1
+        ):
             return None
     return path
 
@@ -175,20 +283,32 @@ def logarithm_shape(char, strokes):
         # around the centre with a small opening and no stroke through it.
         angle = np.unwrap(np.arctan2(y - 0.5, x - 0.5))
         closure = np.linalg.norm([x[-1] - x[0], y[-1] - y[0]])
-        if not (0.62 < aspect < 1.55 and closure < 0.40
-                and 1.65 * np.pi < abs(angle[-1] - angle[0]) < 2.4 * np.pi
-                and np.abs(np.diff(angle)).sum() < 2.6 * np.pi
-                and np.hypot(x - 0.5, y - 0.5).min() > 0.24):
+        if not (
+            0.62 < aspect < 1.55
+            and closure < 0.40
+            and 1.65 * np.pi < abs(angle[-1] - angle[0]) < 2.4 * np.pi
+            and np.abs(np.diff(angle)).sum() < 2.6 * np.pi
+            and np.hypot(x - 0.5, y - 0.5).min() > 0.24
+        ):
             return None
     elif char == "g":
-        if not (0.32 < aspect < 0.80 and y[0] < 0.38 and y[-1] > 0.52
-                and x[y > 0.78].mean() < x[y < 0.38].mean()):
+        if not (
+            0.32 < aspect < 0.80
+            and y[0] < 0.38
+            and y[-1] > 0.52
+            and x[y > 0.78].mean() < x[y < 0.38].mean()
+        ):
             return None
     elif char == "L":
         if y[0] > y[-1]:
             x, y = x[::-1], y[::-1]
-        if not (0.30 < aspect < 1.15 and y[0] < 0.10 and y[-1] > 0.76
-                and x[y < 0.70].max() < 0.60 and x[-1] > 0.83):
+        if not (
+            0.30 < aspect < 1.15
+            and y[0] < 0.10
+            and y[-1] > 0.76
+            and x[y < 0.70].max() < 0.60
+            and x[-1] > 0.83
+        ):
             return None
     elif not (0.15 < aspect < 0.50 and abs(y[-1] - y[0]) > 0.68):
         return None
@@ -197,7 +317,9 @@ def logarithm_shape(char, strokes):
 
 def logarithm_glyphs(glyphs):
     """Locate adjacent Log/log letters on the same MathJax baseline."""
-    for index, (first, oval, last) in enumerate(zip(glyphs, glyphs[1:], glyphs[2:])):
+    for index, (first, oval, last) in enumerate(
+        zip(glyphs, glyphs[1:], glyphs[2:])
+    ):
         letters = [first, oval, last]
         if any(g.get("node") != "mi" or g["c"] == "TEXT" for g in letters):
             continue
@@ -206,11 +328,13 @@ def logarithm_glyphs(glyphs):
             continue
         stem, body, descender = (g["bbox"] for g in letters)
         height = body[3] - body[1]
-        if (abs(stem[3] - body[3]) < 0.15 * height
-                and abs(descender[1] - body[1]) < 0.15 * height
-                and descender[3] > body[3] + 0.20 * height
-                and 0 <= body[0] - stem[2] < 0.25 * height
-                and 0 <= descender[0] - body[2] < 0.25 * height):
+        if (
+            abs(stem[3] - body[3]) < 0.15 * height
+            and abs(descender[1] - body[1]) < 0.15 * height
+            and descender[3] > body[3] + 0.20 * height
+            and 0 <= body[0] - stem[2] < 0.25 * height
+            and 0 <= descender[0] - body[2] < 0.25 * height
+        ):
             yield index, word
 
 
@@ -219,7 +343,10 @@ def fit_neural_sign(path, box):
     span = np.ptp(path, axis=0)
     width = min(right - left, (bottom - top) * span[0] / span[1])
     center = (left + right) / 2
-    return (path - path.min(0)) / span * [width, bottom - top] + [center - width / 2, top]
+    return (path - path.min(0)) / span * [width, bottom - top] + [
+        center - width / 2,
+        top,
+    ]
 
 
 def fit_integral(path, box, neighbors):
@@ -232,9 +359,13 @@ def fit_integral(path, box, neighbors):
         x0, y0, _, y1 = np.asarray(neighbor["bbox"]) * formula.LAYOUT_SCALE
         if not (left + gap < x0 < right + gap and y0 > (top + bottom) / 2):
             continue
-        near_limit = fitted[(fitted[:, 1] >= y0 - gap) & (fitted[:, 1] <= y1 + gap)]
+        near_limit = fitted[
+            (fitted[:, 1] >= y0 - gap) & (fitted[:, 1] <= y1 + gap)
+        ]
         if len(near_limit) and (edge := near_limit[:, 0].max()) > x0 - gap:
-            fitted[:, 0] = left + (fitted[:, 0] - left) * ((x0 - gap - left) / (edge - left))
+            fitted[:, 0] = left + (fitted[:, 0] - left) * (
+                (x0 - gap - left) / (edge - left)
+            )
     return fitted
 
 
@@ -257,7 +388,9 @@ def fit_radical(shape, hook_box, bar_box):
     hook_width = bar_box[0] * formula.LAYOUT_SCALE - left
     # The first handwritten glyph can extend left of its MathJax box.
     # Shorten the hook inside its slot and extend the rail to meet it.
-    bar_box[0] -= min(0.38 * formula.X_HEIGHT, 0.20 * hook_width) / formula.LAYOUT_SCALE
+    bar_box[0] -= (
+        min(0.38 * formula.X_HEIGHT, 0.20 * hook_width) / formula.LAYOUT_SCALE
+    )
     rail = fit_neural_bar(rail, bar_box)
     joint_x, joint_y = rail[0]
     x, y = hook.T
@@ -277,7 +410,11 @@ def logarithm_quality(char, shape):
     angle = np.unwrap(np.arctan2(y - 0.5, x - 0.5))
     closure = np.hypot(x[-1] - x[0], y[-1] - y[0])
     inner = np.hypot(x - 0.5, y - 0.5).min()
-    return -abs(angle[-1] - angle[0] - 2 * np.pi) / np.pi - 2 * closure - 3 * max(0.0, 0.34 - inner)
+    return (
+        -abs(angle[-1] - angle[0] - 2 * np.pi) / np.pi
+        - 2 * closure
+        - 3 * max(0.0, 0.34 - inner)
+    )
 
 
 def descender_shape(char, strokes):
@@ -290,7 +427,11 @@ def descender_shape(char, strokes):
         return None
     path = np.asarray(strokes[0], dtype=float)[:, :2]
     w, h = np.ptp(path, axis=0)
-    if not np.isfinite(path).all() or min(w, h) <= 0 or not 0.38 < w / h < 0.80:
+    if (
+        not np.isfinite(path).all()
+        or min(w, h) <= 0
+        or not 0.38 < w / h < 0.80
+    ):
         return None
     x, y = ((path - path.min(axis=0)) / (w, h)).T
     if y[0] > 0.66 >= y[-1]:  # drawn stem first
@@ -301,7 +442,11 @@ def descender_shape(char, strokes):
         return None
     tx, ty = x[tail], y[tail]
     line = np.polyfit(ty, tx, 1)
-    if abs(line[0]) > 0.35 or np.ptp(tx) > 0.34 or np.abs(tx - np.polyval(line, ty)).max() > 0.16:
+    if (
+        abs(line[0]) > 0.35
+        or np.ptp(tx) > 0.34
+        or np.abs(tx - np.polyval(line, ty)).max() > 0.16
+    ):
         return None  # the stem leans, bows or ends in a hook
     bowl = x[y < 0.55]
     if np.ptp(bowl) < 0.70 or np.median(tx) < bowl.min() + 0.45 * np.ptp(bowl):
@@ -310,7 +455,9 @@ def descender_shape(char, strokes):
 
 
 class HandFormula(formula.FormulaWriter):
-    _hook = None  # [(picker call, final strokes)] of the symbols composed so far
+    _hook = (
+        None  # [(picker call, final strokes)] of the symbols composed so far
+    )
     _pen = None  # [(position, class, strokes)] of the pen marks of the formula being composed
     fallback = []
     unscreened = []
@@ -324,10 +471,19 @@ class HandFormula(formula.FormulaWriter):
         # Separate seed keeps the usual letter and number sampling independent.
         rng = np.random.default_rng(14025)
         for _ in range(3):
-            labels = [char for char, shapes in pool.items() if len(shapes) < 8 for _ in range(32)]
+            labels = [
+                char
+                for char, shapes in pool.items()
+                if len(shapes) < 8
+                for _ in range(32)
+            ]
             if not labels:
                 break
-            for char, sample in zip(labels, self.glyphs.sample(labels, self.style_row, rng), strict=True):
+            for char, sample in zip(
+                labels,
+                self.glyphs.sample(labels, self.style_row, rng),
+                strict=True,
+            ):
                 shape = neural_shape(char, sample["strokes"])
                 if shape is not None:
                     pool[char].append(shape)
@@ -336,8 +492,12 @@ class HandFormula(formula.FormulaWriter):
     def _neural_sign(self, char, seed):
         variants = self.neural_signs[char]
         if not variants:
-            raise ValueError(f"Scrawler could not draw a readable {char!r} from this reference")
-        return variants[int(np.random.default_rng(seed).integers(len(variants)))]
+            raise ValueError(
+                f"Scrawler could not draw a readable {char!r} from this reference"
+            )
+        return variants[
+            int(np.random.default_rng(seed).integers(len(variants)))
+        ]
 
     @cached_property
     def logarithm_letters(self):
@@ -350,10 +510,19 @@ class HandFormula(formula.FormulaWriter):
         pool = {char: [] for char in LOGARITHM_LETTERS}
         rng = np.random.default_rng(14025)
         for _ in range(LOG_ROUNDS):
-            labels = [char for char, shapes in pool.items() if len(shapes) < LOG_SHAPES for _ in range(LOG_BATCH)]
+            labels = [
+                char
+                for char, shapes in pool.items()
+                if len(shapes) < LOG_SHAPES
+                for _ in range(LOG_BATCH)
+            ]
             if not labels:
                 break
-            for char, sample in zip(labels, self.glyphs.sample(labels, self.style_row, rng), strict=True):
+            for char, sample in zip(
+                labels,
+                self.glyphs.sample(labels, self.style_row, rng),
+                strict=True,
+            ):
                 shape = logarithm_shape(char, sample["strokes"])
                 if shape is not None:
                     pool[char].append((logarithm_quality(char, shape), shape))
@@ -369,10 +538,19 @@ class HandFormula(formula.FormulaWriter):
         pool = {char: [] for char in SCREENED}
         rng = np.random.default_rng(14025)
         for _ in range(LOG_ROUNDS):
-            labels = [char for char in pool if len(pool[char]) < SCREENED[char] for _ in range(LOG_BATCH)]
+            labels = [
+                char
+                for char in pool
+                if len(pool[char]) < SCREENED[char]
+                for _ in range(LOG_BATCH)
+            ]
             if not labels:
                 break
-            for char, sample in zip(labels, self.glyphs.sample(labels, self.style_row, rng), strict=True):
+            for char, sample in zip(
+                labels,
+                self.glyphs.sample(labels, self.style_row, rng),
+                strict=True,
+            ):
                 shape = descender_shape(char, sample["strokes"])
                 if shape is not None:
                     pool[char].append(shape)
@@ -382,26 +560,42 @@ class HandFormula(formula.FormulaWriter):
         """One letter of Log or log, fitted to its MathJax box."""
         variants = self.logarithm_letters[char]
         if variants:
-            return fit_neural_sign(variants[int(np.random.default_rng(seed).integers(len(variants)))], box)
+            return fit_neural_sign(
+                variants[
+                    int(np.random.default_rng(seed).integers(len(variants)))
+                ],
+                box,
+            )
         self.fallback.append(char)
-        return fit_neural_sign(np.asarray(FALLBACK_LETTERS[char][0], dtype=float), box)
+        return fit_neural_sign(
+            np.asarray(FALLBACK_LETTERS[char][0], dtype=float), box
+        )
 
     def _own_marks(self, glyphs, rng):
         ordinary = []
         pen = []
-        record = getattr(self, "_pen", None)  # [(position, class, strokes)]: the pen marks of the formula being composed
+        record = getattr(
+            self, "_pen", None
+        )  # [(position, class, strokes)]: the pen marks of the formula being composed
         self.fallback = []
         self.unscreened = []
-        self.own = set()  # the pen marks that are letters drawn from screened samples
+        self.own = (
+            set()
+        )  # the pen marks that are letters drawn from screened samples
         seed = int(rng.integers(1 << 29))
         consumed_bars = set()
-        log_letters = {start + offset: char for start, word in logarithm_glyphs(glyphs)
-                       for offset, char in enumerate(word)}
+        log_letters = {
+            start + offset: char
+            for start, word in logarithm_glyphs(glyphs)
+            for offset, char in enumerate(word)
+        }
         for index, glyph in enumerate(glyphs):
             if index in consumed_bars:
                 continue
             code = glyph["c"]
-            char = formula.class_of(code) if code not in ("BAR", "TEXT") else code
+            char = (
+                formula.class_of(code) if code not in ("BAR", "TEXT") else code
+            )
             following = glyphs[index + 1] if index + 1 < len(glyphs) else None
             paths, cls = None, char
             if index in log_letters:
@@ -409,44 +603,96 @@ class HandFormula(formula.FormulaWriter):
             elif char in SCREENED:
                 pool = self.screened_letters[char]
                 if pool:
-                    paths = [fit_neural_sign(pool[int(np.random.default_rng(seed + index).integers(len(pool)))], glyph["bbox"])]
+                    paths = [
+                        fit_neural_sign(
+                            pool[
+                                int(
+                                    np.random.default_rng(
+                                        seed + index
+                                    ).integers(len(pool))
+                                )
+                            ],
+                            glyph["bbox"],
+                        )
+                    ]
                 else:
                     self.unscreened.append(char)
             elif char == "√":
                 shape = self._neural_sign(char, seed + index)
-                if following and following["c"] == "BAR" and following.get("node") in ("msqrt", "mroot"):
-                    paths = fit_radical(shape, glyph["bbox"], following["bbox"])
+                if (
+                    following
+                    and following["c"] == "BAR"
+                    and following.get("node") in ("msqrt", "mroot")
+                ):
+                    paths = fit_radical(
+                        shape, glyph["bbox"], following["bbox"]
+                    )
                     consumed_bars.add(index + 1)
                 else:
-                    paths = [fit_neural_sign(np.concatenate(shape), glyph["bbox"])]
+                    paths = [
+                        fit_neural_sign(np.concatenate(shape), glyph["bbox"])
+                    ]
             elif code == "BAR" and glyph.get("node") == "mfrac":
-                paths = [fit_neural_bar(self._neural_sign("–", seed + index), glyph["bbox"])]
+                paths = [
+                    fit_neural_bar(
+                        self._neural_sign("–", seed + index), glyph["bbox"]
+                    )
+                ]
                 cls = "–"
             elif char == "∫":
-                paths = [fit_integral(self._neural_sign(char, seed + index), glyph["bbox"],
-                                      glyphs[index + 1:index + 4])]
+                paths = [
+                    fit_integral(
+                        self._neural_sign(char, seed + index),
+                        glyph["bbox"],
+                        glyphs[index + 1 : index + 4],
+                    )
+                ]
             elif char in ("[", "]"):
-                paths = [fit_neural_sign(self._neural_sign(char, seed + index), glyph["bbox"])]
+                paths = [
+                    fit_neural_sign(
+                        self._neural_sign(char, seed + index), glyph["bbox"]
+                    )
+                ]
             elif char == "/":
                 # Drawn here, not by the model, so that the clearance pass sees the slash as a symbol.
-                x0, y0, x1, y1 = np.asarray(glyph["bbox"]) * formula.LAYOUT_SCALE
+                x0, y0, x1, y1 = (
+                    np.asarray(glyph["bbox"]) * formula.LAYOUT_SCALE
+                )
                 w, h = max(x1 - x0, 1e-6), max(y1 - y0, 1e-6)
-                paths = [formula._polyline([[x0 + 0.15 * w, y1], [x1 - 0.15 * w, y0]], rng, 0.015 * formula.X_HEIGHT, 10)]
+                paths = [
+                    formula._polyline(
+                        [[x0 + 0.15 * w, y1], [x1 - 0.15 * w, y0]],
+                        rng,
+                        0.015 * formula.X_HEIGHT,
+                        10,
+                    )
+                ]
             if paths is not None:
-                strokes = [[[x, y, 0.5] for x, y in path] if len(path[0]) == 2 else [list(point) for point in path]
-                           for path in paths]
+                strokes = [
+                    [[x, y, 0.5] for x, y in path]
+                    if len(path[0]) == 2
+                    else [list(point) for point in path]
+                    for path in paths
+                ]
                 if record is not None:
                     record.append((len(ordinary), cls, strokes))
                     if index in log_letters or char in SCREENED:
-                        self.own.add(len(record) - 1)  # drawn here, past the model's own pushing
+                        self.own.add(
+                            len(record) - 1
+                        )  # drawn here, past the model's own pushing
                 pen.extend(strokes)
                 continue
             if char not in SIGNS:
                 ordinary.append(glyph)
                 continue
             x0, y0, x1, y1 = np.asarray(glyph["bbox"]) * formula.LAYOUT_SCALE
-            strokes = [[[x0 + x * (x1 - x0), y0 + y * (y1 - y0), 0.5] for x, y in stroke]
-                       for stroke in varied_strokes(char, index, glyph["bbox"], seed)]
+            strokes = [
+                [
+                    [x0 + x * (x1 - x0), y0 + y * (y1 - y0), 0.5]
+                    for x, y in stroke
+                ]
+                for stroke in varied_strokes(char, index, glyph["bbox"], seed)
+            ]
             if record is not None:
                 record.append((len(ordinary), char, strokes))
             pen.extend(strokes)
@@ -457,7 +703,10 @@ class HandFormula(formula.FormulaWriter):
         super()._push_right(strokes, placed)
         if self._hook is not None:
             # Remember the final strokes of this symbol and which picker decision it followed.
-            self._hook.append((self.guard.serial, [t.tolist() for t in strokes]))
+            self._hook.append((
+                self.guard.serial,
+                [t.tolist() for t in strokes],
+            ))
 
     def _script_factor(self, glyph):
         # MathJax already gives a superscript its scale of 0.71. The model shrinks a digit in it
@@ -469,21 +718,46 @@ class HandFormula(formula.FormulaWriter):
         """Keep every symbol clear of the one before it. -> (the composed strokes, the pen strokes)."""
         self.shifted = []
         try:
-            cells = cells_of(partition(strokes, hook), glyphs, pen, lambda g: self._script_factor(g) != 1.0, self.own)
+            cells = cells_of(
+                partition(strokes, hook),
+                glyphs,
+                pen,
+                lambda g: self._script_factor(g) != 1.0,
+                self.own,
+            )
             self.touch = clearance(cells, formula.X_HEIGHT)
         except LookupError:
             self.touch, self.unmapped = [], True
             return strokes, [s for _, _, group in pen for s in group]
-        self.shifted = [f"{cell.cls} {cell.moved / formula.X_HEIGHT:.2f}" for cell in cells
-                        if cell.own and cell.moved > FAR * formula.X_HEIGHT]
-        return ([s for cell in cells if cell.seq >= 0 for s in cell.strokes],
-                [s for cell in sorted((c for c in cells if c.seq < 0), key=lambda c: -c.seq) for s in cell.strokes])
+        self.shifted = [
+            f"{cell.cls} {cell.moved / formula.X_HEIGHT:.2f}"
+            for cell in cells
+            if cell.own and cell.moved > FAR * formula.X_HEIGHT
+        ]
+        return (
+            [s for cell in cells if cell.seq >= 0 for s in cell.strokes],
+            [
+                s
+                for cell in sorted(
+                    (c for c in cells if c.seq < 0), key=lambda c: -c.seq
+                )
+                for s in cell.strokes
+            ],
+        )
 
     def _report(self):
         """What the legibility checks could not settle in the formula just composed."""
         report = {}
-        forced = [cls for cls, margin, state in self.guard.events if state == "forced"]
-        weak = [f"{cls} {margin:.2f}" for cls, margin, state in self.guard.events if state == "weak"]
+        forced = [
+            cls
+            for cls, margin, state in self.guard.events
+            if state == "forced"
+        ]
+        weak = [
+            f"{cls} {margin:.2f}"
+            for cls, margin, state in self.guard.events
+            if state == "weak"
+        ]
         if forced:
             report["forced"] = forced
         if weak:
@@ -504,7 +778,9 @@ class HandFormula(formula.FormulaWriter):
         parsed = formula.layout([tex])[0]
         if not parsed or not parsed["ok"]:
             raise RuntimeError(f"Invalid formula: {tex}")
-        if not hasattr(self, "_picker"):  # the marks alone, without the model's composer
+        if not hasattr(
+            self, "_picker"
+        ):  # the marks alone, without the model's composer
             glyphs, marks = self._own_marks(parsed["glyphs"], rng)
             strokes, missing = self._compose_layout(glyphs, rng)
             return strokes + marks, missing
@@ -522,9 +798,11 @@ class HandFormula(formula.FormulaWriter):
         if hook and not missing:
             written, drawn = self._tidy(strokes, glyphs, pen, hook)
             count = sum(len(group) for _, _, group in pen)
-            strokes = written + marks[:len(marks) - count] + drawn
+            strokes = written + marks[: len(marks) - count] + drawn
         else:
-            strokes = strokes + marks  # signs and dots only: nothing went through the glyph hook
+            strokes = (
+                strokes + marks
+            )  # signs and dots only: nothing went through the glyph hook
         self.report = self._report()
         return strokes, missing
 
@@ -539,7 +817,9 @@ def make_ink(strokes, scale):
         coords = _smooth((stroke - origin) * scale, True)
         loc = lambda point: f"{point[0]:.3f} {point[1]:.3f}"
         path = f"M {loc(coords[0])}"
-        path += "".join(f" C {loc(a)} {loc(b)} {loc(c)}" for _, a, b, c in _bezier(coords))
+        path += "".join(
+            f" C {loc(a)} {loc(b)} {loc(c)}" for _, a, b, c in _bezier(coords)
+        )
         paths.append(path if len(coords) > 1 else path + " l 0.05 0")
     return {
         "width": float(width),
@@ -554,9 +834,14 @@ def doubt_of(report):
     total = 0
     for key, value in report.items():
         if key == "weak":
-            total += sum(0 if note.split(" ")[0] in HARMLESS else DOUBT["weak"] for note in value)
+            total += sum(
+                0 if note.split(" ")[0] in HARMLESS else DOUBT["weak"]
+                for note in value
+            )
         else:
-            total += DOUBT.get(key, 1) * (len(value) if isinstance(value, list) else 1)
+            total += DOUBT.get(key, 1) * (
+                len(value) if isinstance(value, list) else 1
+            )
     return total
 
 
@@ -564,9 +849,13 @@ def write_formula(writer, text, seed):
     """Compose a formula. While symbols stay doubtful, draw it again with other random numbers and keep the best."""
     best = None
     for attempt in range(FORMULA_ATTEMPTS):
-        raw, missing = writer.compose(text, np.random.default_rng(seed + attempt * 1_000_003))
+        raw, missing = writer.compose(
+            text, np.random.default_rng(seed + attempt * 1_000_003)
+        )
         if not raw or missing:
-            raise ValueError(f"Missing mathematical symbols {missing} in {text!r}")
+            raise ValueError(
+                f"Missing mathematical symbols {missing} in {text!r}"
+            )
         report = writer.report
         doubt = doubt_of(report)
         if best is None or doubt < best[0]:
@@ -574,7 +863,10 @@ def write_formula(writer, text, seed):
         if not doubt:
             break
     doubt, raw, report, attempt = best
-    result = make_ink([np.asarray(stroke)[:, :2] for stroke in raw], 18 / (1000 * formula.LAYOUT_SCALE))
+    result = make_ink(
+        [np.asarray(stroke)[:, :2] for stroke in raw],
+        18 / (1000 * formula.LAYOUT_SCALE),
+    )
     if report:
         result["risk"] = report
     if attempt:
@@ -587,28 +879,45 @@ def write_formula(writer, text, seed):
 
 def misread(text, guess):
     """Whether the recogniser's reading differs from the text by more than markup and look-alike letters."""
-    plain = lambda s: "".join(ch for ch in s if ch.isalnum()).translate(LOOK_ALIKE).lower()
+    plain = lambda s: (
+        "".join(ch for ch in s if ch.isalnum()).translate(LOOK_ALIKE).lower()
+    )
     return plain(text) != plain(guess)
 
 
 def write_text(model, reference, text, seed):
     if model.clean(text) != text:
-        raise ValueError(f"Unsupported handwriting characters in {text!r}: {set(text) - set(model.stoi)}")
+        raise ValueError(
+            f"Unsupported handwriting characters in {text!r}: {set(text) - set(model.stoi)}"
+        )
     batch = model.write(text, reference, attempts=4, seed=seed)
     choices = [(batch, i) for i in range(len(batch["lines"]))]
-    for retry in range(TEXT_RETRIES):  # more attempts while the best line is not read as its text
-        best = min(choices, key=lambda pick: (pick[0]["cer"][pick[1]], -pick[0]["cos"][pick[1]]))
+    for retry in range(
+        TEXT_RETRIES
+    ):  # more attempts while the best line is not read as its text
+        best = min(
+            choices,
+            key=lambda pick: (
+                pick[0]["cer"][pick[1]],
+                -pick[0]["cos"][pick[1]],
+            ),
+        )
         if not misread(text, model.read(best[0]["lines"][best[1]])):
             break
         again = model.write(text, reference, attempts=4, seed=seed + retry + 1)
         choices.extend((again, i) for i in range(len(again["lines"])))
-    batch, i = min(choices, key=lambda pick: (pick[0]["cer"][pick[1]], -pick[0]["cos"][pick[1]]))
+    batch, i = min(
+        choices,
+        key=lambda pick: (pick[0]["cer"][pick[1]], -pick[0]["cos"][pick[1]]),
+    )
     line = batch["lines"][i]
     height, baseline = x_height(line)
     strokes = [stroke - [0, baseline] for stroke in to_strokes(line)]
     result = make_ink(strokes, 18 * formula.X_HEIGHT_EM / height)
     guess = model.read(line)
-    result.update(cer=float(batch["cer"][i]), guess=guess, misread=misread(text, guess))
+    result.update(
+        cer=float(batch["cer"][i]), guess=guess, misread=misread(text, guess)
+    )
     return result
 
 
@@ -625,7 +934,9 @@ def rejected_items(work, items, fresh):
     redo = []
     for entry in entries:
         if fresh:
-            print(f"Cache rebuilt, drawn anew anyway: {entry['kind']} {entry['text'][:60]!r}")
+            print(
+                f"Cache rebuilt, drawn anew anyway: {entry['kind']} {entry['text'][:60]!r}"
+            )
             continue
         variants = items[entry["kind"]].get(entry["text"])
         index = entry.get("variant", 0)
@@ -633,8 +944,16 @@ def rejected_items(work, items, fresh):
             raise ValueError(
                 f"rejected.json: the cache has no variant {index} of {entry['kind']} {entry['text']!r}"
             )
-        redo.append((entry["kind"], entry["text"], index, variants[index].reroll + 1))
-    path.replace(work / f"rejected-applied-{sha256(path.read_bytes()).hexdigest()[:8]}.json")
+        redo.append((
+            entry["kind"],
+            entry["text"],
+            index,
+            variants[index].reroll + 1,
+        ))
+    path.replace(
+        work
+        / f"rejected-applied-{sha256(path.read_bytes()).hexdigest()[:8]}.json"
+    )
     return redo
 
 
@@ -652,14 +971,21 @@ def main():
     args = cli.parse_args()
     sources = resolve_sources(args.source)
     document = parse_sources(sources)
-    fingerprint = sha256(Path(__file__).read_bytes() + Path(__file__).with_name("legibility.py").read_bytes()
-                         + args.ref.read_bytes() + args.ref_text.read_bytes()).hexdigest()
+    fingerprint = sha256(
+        Path(__file__).read_bytes()
+        + Path(__file__).with_name("legibility.py").read_bytes()
+        + args.ref.read_bytes()
+        + args.ref_text.read_bytes()
+    ).hexdigest()
     work = sources[0].parent
     cache_path = work / "ink-cache.json"
     cache, fresh = resume_cache(cache_path, fingerprint)
     items = cache.items
-    todo = [(kind, text, count) for (kind, text), count in document.ink_requests().items()
-            if len(items[kind].get(text, [])) < count]
+    todo = [
+        (kind, text, count)
+        for (kind, text), count in document.ink_requests().items()
+        if len(items[kind].get(text, [])) < count
+    ]
     redo = rejected_items(work, items, fresh)
     if not todo and not redo:
         print("Using cached handwriting")
@@ -668,8 +994,20 @@ def main():
     sample = np.load(args.ref).astype(np.float32)
     kinds = {kind for kind, _, _ in todo} | {kind for kind, *_ in redo}
     site = SiteModel() if "text" in kinds else None
-    reference = site.reference(sample, args.ref_text.read_text(encoding="utf-8-sig").strip()) if site else None
-    writer = HandFormula(TextModel(), sample, style_vector(load_style_net(), sample)) if "math" in kinds else None
+    reference = (
+        site.reference(
+            sample, args.ref_text.read_text(encoding="utf-8-sig").strip()
+        )
+        if site
+        else None
+    )
+    writer = (
+        HandFormula(
+            TextModel(), sample, style_vector(load_style_net(), sample)
+        )
+        if "math" in kinds
+        else None
+    )
 
     unchecked = set()
 
@@ -683,7 +1021,11 @@ def main():
     for i, (kind, text, count) in enumerate(todo, 1):
         variants = items[kind].get(text, [])
         for variant in range(len(variants), count):
-            variants.append(InkVariant.model_validate(generate(kind, text, seed_of(kind, text, variant))))
+            variants.append(
+                InkVariant.model_validate(
+                    generate(kind, text, seed_of(kind, text, variant))
+                )
+            )
         items[kind][text] = variants
         print(f"{i}/{len(todo)} {kind}: {text[:68]}", flush=True)
         save_cache(cache_path, cache)
@@ -691,14 +1033,31 @@ def main():
         result = generate(kind, text, seed_of(kind, text, variant, reroll))
         result["reroll"] = reroll
         items[kind][text][variant] = InkVariant.model_validate(result)
-        print(f"Drawn again {kind}: {text[:68]} (variant {variant}, reroll {reroll})", flush=True)
+        print(
+            f"Drawn again {kind}: {text[:68]} (variant {variant}, reroll {reroll})",
+            flush=True,
+        )
         save_cache(cache_path, cache)
-    doubtful = sum(1 for variants in items["math"].values() for item in variants if item.risk)
-    misreads = sum(1 for variants in items["text"].values() for item in variants if item.misread is True)
-    print(f"Handwriting: {sum(map(len, items['math'].values()))} formulas, {sum(map(len, items['text'].values()))} text fragments; "
-          f"{doubtful} formulas and {misreads} text fragments to look at on the review sheet.")
+    doubtful = sum(
+        1
+        for variants in items["math"].values()
+        for item in variants
+        if item.risk
+    )
+    misreads = sum(
+        1
+        for variants in items["text"].values()
+        for item in variants
+        if item.misread is True
+    )
+    print(
+        f"Handwriting: {sum(map(len, items['math'].values()))} formulas, {sum(map(len, items['text'].values()))} text fragments; "
+        f"{doubtful} formulas and {misreads} text fragments to look at on the review sheet."
+    )
     if unchecked:
-        print(f"Symbols the classifier does not check: {' '.join(sorted(unchecked))}")
+        print(
+            f"Symbols the classifier does not check: {' '.join(sorted(unchecked))}"
+        )
 
 
 if __name__ == "__main__":

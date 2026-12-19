@@ -25,18 +25,32 @@ class PdfJobTests(unittest.TestCase):
             "input": "notes.pdf",
             "source_sha256": "a" * 64,
             "options": {
-                "pages": 0, "min_size_factor": None,
-                "ocr": "auto", "ocr_lang": "rus+eng",
-                "seed": 42, "margin_mm": 6, "check_seeds": 2,
+                "pages": 0,
+                "min_size_factor": None,
+                "ocr": "auto",
+                "ocr_lang": "rus+eng",
+                "seed": 42,
+                "margin_mm": 6,
+                "check_seeds": 2,
             },
-            "runs": [{"arguments": ["--input", "notes.pdf"], "prepare_only": True}],
+            "runs": [
+                {"arguments": ["--input", "notes.pdf"], "prepare_only": True}
+            ],
         }
         job = PdfJob.model_validate(saved)
         self.assertEqual(json.loads(job.manifest_json()), saved)
 
     def test_invalid_saved_settings_fail_before_layout(self) -> None:
         """Reject invalid dimensions, OCR modes and page counts."""
-        for overrides in ({"pages": -1}, {"margin_mm": 3}, {"ocr": "bad"},
-                          {"check_seeds": 21}, {"min_size_factor": 0.1}):
-            with self.subTest(overrides=overrides), self.assertRaises(ValidationError):
+        for overrides in (
+            {"pages": -1},
+            {"margin_mm": 3},
+            {"ocr": "bad"},
+            {"check_seeds": 21},
+            {"min_size_factor": 0.1},
+        ):
+            with (
+                self.subTest(overrides=overrides),
+                self.assertRaises(ValidationError),
+            ):
                 PdfOptions.model_validate(overrides)

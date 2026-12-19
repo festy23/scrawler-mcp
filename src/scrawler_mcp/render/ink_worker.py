@@ -23,13 +23,21 @@ def stop_with_launcher(pid):
             # can exit immediately.
             os._exit(130)
 
-        Thread(target=wait_for_launcher, name="Scrawler launcher monitor", daemon=True).start()
+        Thread(
+            target=wait_for_launcher,
+            name="Scrawler launcher monitor",
+            daemon=True,
+        ).start()
         return
     synchronize = 0x00100000
     infinite = 0xFFFFFFFF
     wait_timeout = 258
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.argtypes = (
+        wintypes.DWORD,
+        wintypes.BOOL,
+        wintypes.DWORD,
+    )
     kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
     kernel.WaitForSingleObject.restype = wintypes.DWORD
@@ -50,12 +58,19 @@ def stop_with_launcher(pid):
             # can exit immediately and Windows releases its CUDA context.
             os._exit(130)
 
-    Thread(target=wait_for_launcher, name="Scrawler launcher monitor", daemon=True).start()
+    Thread(
+        target=wait_for_launcher, name="Scrawler launcher monitor", daemon=True
+    ).start()
 
 
 def wants_no_mkldnn(environ) -> bool:
     """Whether SCRAWLER_DISABLE_MKLDNN asks to switch oneDNN off."""
-    return environ.get("SCRAWLER_DISABLE_MKLDNN", "").strip().lower() in ("1", "true", "yes", "on")
+    return environ.get("SCRAWLER_DISABLE_MKLDNN", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
 
 
 def disable_mkldnn_if_requested():

@@ -11,7 +11,15 @@ TOOLS = ROOT / "tools/scrawler"
 # install.py writes here the absolute locations of the programs started at run time.
 INSTALL_RECORD = ROOT / ".scrawler-install.json"
 # uv command that runs layout and export with pymupdf and pillow.
-EXPORT = ["run", "--quiet", "--no-project", "--python", "3.12", "--with-editable", f"{ROOT}[export]"]
+EXPORT = [
+    "run",
+    "--quiet",
+    "--no-project",
+    "--python",
+    "3.12",
+    "--with-editable",
+    f"{ROOT}[export]",
+]
 
 
 def utf8_streams() -> None:
@@ -29,7 +37,9 @@ def report(error: BaseException, code: int = 1) -> int:
 
 def environment_python(environment: Path) -> Path:
     """The interpreter of a virtual environment on this operating system."""
-    return environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    return environment / (
+        "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    )
 
 
 def installed_tools(record: Path | None = None) -> dict:
@@ -39,14 +49,21 @@ def installed_tools(record: Path | None = None) -> dict:
     recorded locations are used before PATH.
     """
     try:
-        document = json.loads((INSTALL_RECORD if record is None else record).read_text(encoding="utf-8"))
+        document = json.loads(
+            (INSTALL_RECORD if record is None else record).read_text(
+                encoding="utf-8"
+            )
+        )
     except (OSError, ValueError):
         return {}
     tools = document.get("tools") if isinstance(document, dict) else None
     if not isinstance(tools, dict):
         return {}
-    return {name: Path(path) for name, path in tools.items()
-            if isinstance(name, str) and isinstance(path, str)}
+    return {
+        name: Path(path)
+        for name, path in tools.items()
+        if isinstance(name, str) and isinstance(path, str)
+    }
 
 
 def usable(path: Path) -> bool:

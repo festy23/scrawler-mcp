@@ -49,7 +49,10 @@ def _digest(path):
 
 
 def _new_job(pdf: Path) -> Path:
-    name = re.sub(r"[^\w-]+", "_", pdf.stem, flags=re.UNICODE).strip("_")[:65] or "document"
+    name = (
+        re.sub(r"[^\w-]+", "_", pdf.stem, flags=re.UNICODE).strip("_")[:65]
+        or "document"
+    )
     base = ROOT / "generations" / f"{datetime.now():%Y-%m-%d}_pdf_{name}"
     suffixes = count(2)
     job = base
@@ -75,14 +78,18 @@ def _lock(work):
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as error:
-                raise ValueError(f"Another conversion is using {work}.") from error
+                raise ValueError(
+                    f"Another conversion is using {work}."
+                ) from error
         else:
             import fcntl
 
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as error:
-                raise ValueError(f"Another conversion is using {work}.") from error
+                raise ValueError(
+                    f"Another conversion is using {work}."
+                ) from error
         yield
 
 
@@ -95,30 +102,49 @@ def _snapshot_reference(work, args, job: PdfJob):
     if args.reference:
         original = (args.reference, args.reference_text)
     else:
-        original = (ROOT / "references/my_line.npy", ROOT / "references/my_line.txt")
+        original = (
+            ROOT / "references/my_line.npy",
+            ROOT / "references/my_line.txt",
+        )
     if not all(path.is_file() for path in original):
-        raise ValueError("Handwriting reference is missing. Supply both --reference and --reference-text.")
+        raise ValueError(
+            "Handwriting reference is missing. Supply both --reference and --reference-text."
+        )
     for source, target in zip(original, paths):
         if source.resolve() != target.resolve():
             shutil.copyfile(source, target)
-    job.reference = [PdfReference(original=str(source.resolve()), sha256=_digest(target))
-                        for source, target in zip(original, paths)]
+    job.reference = [
+        PdfReference(original=str(source.resolve()), sha256=_digest(target))
+        for source, target in zip(original, paths)
+    ]
     return paths
 
 
 def _run(module, interpreter, arguments, cwd):
     # Same child environment as generate.py: UTF-8 Python and the programs recorded by the installer.
     environment = dict(os.environ, PYTHONUTF8="1", PATH=runtime.search_path())
-    subprocess.run([str(interpreter), "-m", module, *map(str, arguments)], cwd=cwd, check=True, env=environment)
+    subprocess.run(
+        [str(interpreter), "-m", module, *map(str, arguments)],
+        cwd=cwd,
+        check=True,
+        env=environment,
+    )
 
 
 def _publish_sources(work, page_specs, figures):
-    texts = {f"page_{number:02}.txt": markup(number, sections, figures)
-             for number, sections in enumerate(page_specs, 1)}
+    texts = {
+        f"page_{number:02}.txt": markup(number, sections, figures)
+        for number, sections in enumerate(page_specs, 1)
+    }
     previous = [
-        path for path in work.glob("page_*.txt") if path.is_file()
+        path
+        for path in work.glob("page_*.txt")
+        if path.is_file()
         and re.fullmatch(r"page_\d+\.txt", path.name)
-        and (path.name not in texts or path.read_text(encoding="utf-8-sig") != texts[path.name])
+        and (
+            path.name not in texts
+            or path.read_text(encoding="utf-8-sig") != texts[path.name]
+        )
     ]
     if previous:
         history = work / "pdf-page-history"
@@ -138,28 +164,42 @@ def _publish_sources(work, page_specs, figures):
 def _process(work, args, overrides: PdfOptions):
     output = work.parent / "output"
     if output.exists():
-        raise FileExistsError(f"Output already exists at {output}. Start a new job to preserve it.")
+        raise FileExistsError(
+            f"Output already exists at {output}. Start a new job to preserve it."
+        )
     manifest = work / "pdf-job.json"
     src = work / "source.pdf"
     if args.input:
         shutil.copyfile(args.input, src)
-        job = PdfJob(input=str(args.input.resolve()), source_sha256=_digest(src))
+        job = PdfJob(
+            input=str(args.input.resolve()), source_sha256=_digest(src)
+        )
     else:
         saved = _read(manifest)
         if saved["version"] != 1 or _digest(src) != saved["source_sha256"]:
-            raise ValueError("The PDF job format or the stored source.pdf changed. Start a new job.")
+            raise ValueError(
+                "The PDF job format or the stored source.pdf changed. Start a new job."
+            )
         job = PdfJob.model_validate(saved)
     options = job.options.merge(overrides)
     job.options = options
-    job.runs.append(PdfRun(arguments=sys.argv[1:], prepare_only=args.prepare_only))
+    job.runs.append(
+        PdfRun(arguments=sys.argv[1:], prepare_only=args.prepare_only)
+    )
     _write(manifest, job.manifest_json())
 
     extract_path = work / "pdf-extracted.json"
     extract_options = {"ocr": options.ocr, "ocr_lang": options.ocr_lang}
-    fresh = not extract_path.exists() or job.extraction_options != extract_options
+    fresh = (
+        not extract_path.exists() or job.extraction_options != extract_options
+    )
     if fresh:
-        extracted = extract_pdf(src, work, ocr={"off": "never"}.get(options.ocr, options.ocr),
-                                ocr_lang=options.ocr_lang)
+        extracted = extract_pdf(
+            src,
+            work,
+            ocr={"off": "never"}.get(options.ocr, options.ocr),
+            ocr_lang=options.ocr_lang,
+        )
         _json(extract_path, extracted)
         job.extraction_options = extract_options
         _write(manifest, job.manifest_json())
@@ -186,32 +226,84 @@ def _process(work, args, overrides: PdfOptions):
     draft_page = parse_marked_page(text, draft)
     _write(draft, text)
     # The worker exits together with this process and honours SCRAWLER_DISABLE_MKLDNN, as in generate.py.
-    _run("scrawler_mcp.render.ink_worker", PYTHON, ["--launcher-pid", os.getpid(), draft, "--ref", reference, "--ref-text", reference_text],
-         MODEL)
+    _run(
+        "scrawler_mcp.render.ink_worker",
+        PYTHON,
+        [
+            "--launcher-pid",
+            os.getpid(),
+            draft,
+            "--ref",
+            reference,
+            "--ref-text",
+            reference_text,
+        ],
+        MODEL,
+    )
 
     cache = load_cache(work / "ink-cache.json")
     seed = options.seed
     checked = options.check_seeds
     plan = paginate(
-        draft_page.blocks, cache, seed, margin, page_count=options.pages or None,
-        check_seeds=checked, min_size_factor=options.min_size_factor,
+        draft_page.blocks,
+        cache,
+        seed,
+        margin,
+        page_count=options.pages or None,
+        check_seeds=checked,
+        min_size_factor=options.min_size_factor,
     )
     pages = [page.blocks for page in plan.document.pages]
     by_id = {section.id: section for section in sections}
     page_specs = [[by_id[block.id] for block in page] for page in pages]
     sources = _publish_sources(work, page_specs, figures)
     if parse_sources(sources) != plan.document:
-        raise ValueError("Per-page TXT serialization changed the checked content.")
-    page_numbers = {block.id: index for index, page in enumerate(pages, 1) for block in page}
-    _json(work / "pdf-pagination.json", {
-        "requested_pages": options.pages or None, "size_factor": plan.scale.size_factor, "density": plan.scale.density,
-        "sources": [path.name for path in sources],
-        "pages": [[{"id": block.id, "source_items": [x["id"] for x in by_id[block.id].items]}
-                   for block in page] for page in pages],
-        "figures": [{**figure, "output_page": page_numbers[figure["anchor"]]} for figure in figures],
-    })
-    export_args = [*sources, "--seed", seed, "--margin-mm", margin, "--check-seeds", checked,
-                   "--size-factor", plan.scale.size_factor, "--density", plan.scale.density]
+        raise ValueError(
+            "Per-page TXT serialization changed the checked content."
+        )
+    page_numbers = {
+        block.id: index
+        for index, page in enumerate(pages, 1)
+        for block in page
+    }
+    _json(
+        work / "pdf-pagination.json",
+        {
+            "requested_pages": options.pages or None,
+            "size_factor": plan.scale.size_factor,
+            "density": plan.scale.density,
+            "sources": [path.name for path in sources],
+            "pages": [
+                [
+                    {
+                        "id": block.id,
+                        "source_items": [
+                            x["id"] for x in by_id[block.id].items
+                        ],
+                    }
+                    for block in page
+                ]
+                for page in pages
+            ],
+            "figures": [
+                {**figure, "output_page": page_numbers[figure["anchor"]]}
+                for figure in figures
+            ],
+        },
+    )
+    export_args = [
+        *sources,
+        "--seed",
+        seed,
+        "--margin-mm",
+        margin,
+        "--check-seeds",
+        checked,
+        "--size-factor",
+        plan.scale.size_factor,
+        "--density",
+        plan.scale.density,
+    ]
     if args.prepare_only:
         export_args.append("--check-only")
     _run("scrawler_mcp.render.export", sys.executable, export_args, ROOT)
@@ -239,10 +331,13 @@ def main():
     cli.add_argument("--prepare-only", action="store_true")
     args = cli.parse_args()
     if (args.reference is None) != (args.reference_text is None):
-        cli.error("--reference and --reference-text must be supplied together.")
+        cli.error(
+            "--reference and --reference-text must be supplied together."
+        )
     try:
         overrides = PdfOptions.model_validate({
-            key: value for key, value in vars(args).items()
+            key: value
+            for key, value in vars(args).items()
             if key in PdfOptions.model_fields and value is not None
         })
     except ValidationError as exc:
@@ -257,11 +352,18 @@ def main():
         else:
             work = args.resume.resolve() / "work"
             if not (work / "pdf-job.json").is_file():
-                raise ValueError("--resume must name a job directory containing work/pdf-job.json.")
+                raise ValueError(
+                    "--resume must name a job directory containing work/pdf-job.json."
+                )
         print(f"Job: {work.parent}", flush=True)
         with _lock(work):
             return _process(work, args, overrides)
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        subprocess.CalledProcessError,
+    ) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
 

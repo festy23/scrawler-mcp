@@ -20,25 +20,49 @@ class InkCacheTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "ink-cache.json"
-        self.sample = {"width": 15, "height": 20, "baseline": -2, "path": "M 1 1 l 4 2"}
+        self.sample = {
+            "width": 15,
+            "height": 20,
+            "baseline": -2,
+            "path": "M 1 1 l 4 2",
+        }
 
-    def test_existing_cache_round_trip_preserves_aliases_and_omissions(self) -> None:
-        formula = {**self.sample, "drawn again": 2, "reroll": 3, "risk": {"touch": ["x"], "unmapped": True}}
+    def test_existing_cache_round_trip_preserves_aliases_and_omissions(
+        self,
+    ) -> None:
+        formula = {
+            **self.sample,
+            "drawn again": 2,
+            "reroll": 3,
+            "risk": {"touch": ["x"], "unmapped": True},
+        }
         word = {**self.sample, "cer": 0.1, "guess": "кот", "misread": True}
-        raw = {"fingerprint": "same", "items": {"math": {"x": [formula]}, "text": {"кит": [word]}}}
+        raw = {
+            "fingerprint": "same",
+            "items": {"math": {"x": [formula]}, "text": {"кит": [word]}},
+        }
         self.path.write_text(json.dumps(raw), encoding="utf-8-sig")
         cache, fresh = resume_cache(self.path, "same")
         self.assertFalse(fresh)
         self.assertEqual(cache.variant("math", "x", 0).drawn_again, 2)
-        self.assertEqual(cache.variant("math", "x", 0).review_notes(), formula["risk"])
-        self.assertEqual(cache.variant("text", "кит", 0).review_notes(), {"misread": "кот"})
+        self.assertEqual(
+            cache.variant("math", "x", 0).review_notes(), formula["risk"]
+        )
+        self.assertEqual(
+            cache.variant("text", "кит", 0).review_notes(), {"misread": "кот"}
+        )
         save_cache(self.path, cache)
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8")), raw)
+        self.assertEqual(
+            json.loads(self.path.read_text(encoding="utf-8")), raw
+        )
         self.assertEqual(load_cache(self.path), cache)
         self.assertFalse(self.path.with_suffix(".tmp").exists())
 
     def test_stale_cache_is_ignored_before_validation(self) -> None:
-        self.path.write_text('{"fingerprint":"old","items":{ "math":{"x":[]} }}', encoding="utf-8")
+        self.path.write_text(
+            '{"fingerprint":"old","items":{ "math":{"x":[]} }}',
+            encoding="utf-8",
+        )
         cache, fresh = resume_cache(self.path, "new")
         self.assertTrue(fresh)
         self.assertEqual(cache.items, {"text": {}, "math": {}})
@@ -47,15 +71,42 @@ class InkCacheTests(unittest.TestCase):
             load_cache(self.path)
 
     def test_invalid_geometry_and_empty_variants_fail_on_load(self) -> None:
-        for variants in ([], [{**self.sample, "width": 0}], [{**self.sample, "height": -1}],
-                         [{**self.sample, "baseline": float("inf")}]):
-            with self.subTest(variants=variants), self.assertRaises(ValidationError):
+        for variants in (
+            [],
+            [{**self.sample, "width": 0}],
+            [{**self.sample, "height": -1}],
+            [{**self.sample, "baseline": float("inf")}],
+        ):
+            with (
+                self.subTest(variants=variants),
+                self.assertRaises(ValidationError),
+            ):
                 InkCache.model_validate({"items": {"text": {"x": variants}}})
 
     def test_variants_cycle_in_written_order(self) -> None:
-        cache = InkCache.model_validate({"items": {"text": {"x": [self.sample, {**self.sample, "width": 22}]}}})
-        self.assertEqual([cache.variant("text", "x", i).width for i in range(3)], [15, 22, 15])
+        cache = InkCache.model_validate({
+            "items": {
+                "text": {"x": [self.sample, {**self.sample, "width": 22}]}
+            }
+        })
+        self.assertEqual(
+            [cache.variant("text", "x", i).width for i in range(3)],
+            [15, 22, 15],
+        )
 
-    def test_explicit_recognition_result_takes_priority_over_legacy_error_rate(self) -> None:
-        self.assertTrue(InkVariant.model_validate({**self.sample, "cer": 0.25}).recognition_warning)
-        self.assertFalse(InkVariant.model_validate({**self.sample, "cer": 0.25, "misread": False}).recognition_warning)
+    def test_explicit_recognition_result_takes_priority_over_legacy_error_rate(
+        self,
+    ) -> None:
+        self.assertTrue(
+            InkVariant.model_validate({
+                **self.sample,
+                "cer": 0.25,
+            }).recognition_warning
+        )
+        self.assertFalse(
+            InkVariant.model_validate({
+                **self.sample,
+                "cer": 0.25,
+                "misread": False,
+            }).recognition_warning
+        )

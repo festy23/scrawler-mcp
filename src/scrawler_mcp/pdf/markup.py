@@ -9,7 +9,9 @@ from scrawler_mcp.render.layout import PAGE_W
 from scrawler_mcp.source import TAG, UNAMBIGUOUS_TASK_NUMBER, is_legacy_marker
 
 PARAGRAPH_CHARS = 380
-CAPTION = re.compile(r"^(?:рис(?:унок)?\.?|fig(?:ure)?\.?|схема|график)\s+\d", re.IGNORECASE)
+CAPTION = re.compile(
+    r"^(?:рис(?:унок)?\.?|fig(?:ure)?\.?|схема|график)\s+\d", re.IGNORECASE
+)
 
 
 @dataclass
@@ -39,7 +41,12 @@ def _lines(item):
         value = value.replace("$", r"\$")
     for line in value.splitlines():
         if "$" not in line and len(line) > PARAGRAPH_CHARS:
-            yield from textwrap.wrap(line, PARAGRAPH_CHARS, break_long_words=False, break_on_hyphens=False)
+            yield from textwrap.wrap(
+                line,
+                PARAGRAPH_CHARS,
+                break_long_words=False,
+                break_on_hyphens=False,
+            )
         else:
             yield line
 
@@ -57,20 +64,31 @@ def _sections(page, counter):
         if item["kind"] == "figure":
             new("figure", figure=item)
             continue
-        if section and section.role == "figure" and _near_caption(section.figure, item):
+        if (
+            section
+            and section.role == "figure"
+            and _near_caption(section.figure, item)
+        ):
             section.items.append(item)
             section.lines.extend(_lines(item))
             continue
 
         same_block = bool(
-            section and section.items and item.get("block") is not None
-            and section.items[-1].get("block") == item["block"] and section.role != "figure"
+            section
+            and section.items
+            and item.get("block") is not None
+            and section.items[-1].get("block") == item["block"]
+            and section.role != "figure"
         )
         for line in _lines(item):
             starts_task = bool(UNAMBIGUOUS_TASK_NUMBER.fullmatch(line))
-            follows_number = bool(section and section.task and len(section.lines) == 1)
+            follows_number = bool(
+                section and section.task and len(section.lines) == 1
+            )
             follows_math = bool(
-                section and section.lines and re.fullmatch(r"\$[^$]+\$[.,;:!?]?", section.lines[-1])
+                section
+                and section.lines
+                and re.fullmatch(r"\$[^$]+\$[.,;:!?]?", section.lines[-1])
                 and TAG.fullmatch(line)
             )
             if starts_task:
@@ -78,7 +96,9 @@ def _sections(page, counter):
             elif not follows_number and not follows_math:
                 if not same_block or section is None:
                     section = new("calculation")
-                elif sum(map(len, section.lines)) + len(line) > PARAGRAPH_CHARS:
+                elif (
+                    sum(map(len, section.lines)) + len(line) > PARAGRAPH_CHARS
+                ):
                     section = new("continuation")
             if not section.items or section.items[-1] is not item:
                 section.items.append(item)
@@ -89,16 +109,16 @@ def _sections(page, counter):
 
 def _side_for(figure, section, page_width):
     a = figure["bbox"]
-    if a[2] <= page_width * .49:
+    if a[2] <= page_width * 0.49:
         side = "left"
-    elif a[0] >= page_width * .51:
+    elif a[0] >= page_width * 0.51:
         side = "right"
     else:
         return None
     for item in section.items:
         b = item["bbox"]
         beside = (b[0] >= a[2] - 3) if side == "left" else (b[2] <= a[0] + 3)
-        if beside and _intersect(a, b, 1) >= (b[3] - b[1]) * .35:
+        if beside and _intersect(a, b, 1) >= (b[3] - b[1]) * 0.35:
             return side
     return None
 
@@ -119,7 +139,10 @@ def _attach_figures(sections, page_width, margin):
         side = None
         anchor = section
         if not section.lines and side_height <= 128:
-            for candidate in sections[max(0, index - 1):index] + sections[index + 1:index + 2]:
+            for candidate in (
+                sections[max(0, index - 1) : index]
+                + sections[index + 1 : index + 2]
+            ):
                 if candidate.role == "figure" or candidate.figure is not None:
                     continue
                 side = _side_for(figure, candidate, page_width)
@@ -131,7 +154,9 @@ def _attach_figures(sections, page_width, margin):
         if side:
             height = side_height
         else:
-            natural_width = working_width * min(1, max(.35, (x1 - x0) * 1.12 / page_width))
+            natural_width = working_width * min(
+                1, max(0.35, (x1 - x0) * 1.12 / page_width)
+            )
             height = min(190, max(32, natural_width * ratio + 7))
             side = "full"
             width_pct = 100
@@ -146,7 +171,9 @@ def _attach_figures(sections, page_width, margin):
             "source_file": figure.get("file"),
             "source_bbox": figure["bbox"],
         })
-    return [section for section in sections if section.id not in standalone], figures
+    return [
+        section for section in sections if section.id not in standalone
+    ], figures
 
 
 def build_flow(pages, margin):
@@ -157,7 +184,9 @@ def build_flow(pages, margin):
     counter = count(1)
     for page in pages:
         page_sections = _sections(page, counter)
-        page_sections, page_figures = _attach_figures(page_sections, page["width"], margin)
+        page_sections, page_figures = _attach_figures(
+            page_sections, page["width"], margin
+        )
         sections.extend(page_sections)
         figures.extend(page_figures)
     if not sections:
@@ -172,7 +201,10 @@ def markup(page_number, sections, figures):
         if section.id in by_anchor:
             figure = by_anchor[section.id]
             attrs = ("id", "anchor", "after", "side", "width_pct", "height_mm")
-            lines.append("// @figure " + " ".join(f"{key}={figure[key]}" for key in attrs))
+            lines.append(
+                "// @figure "
+                + " ".join(f"{key}={figure[key]}" for key in attrs)
+            )
         task = f" task={section.task}" if section.task else ""
         lines.append(f"// @block id={section.id} role={section.role}{task}")
         for line in section.lines:
