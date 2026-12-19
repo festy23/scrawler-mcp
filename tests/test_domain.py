@@ -5,6 +5,7 @@ import unittest
 
 from pydantic import ValidationError
 
+from scrawler_mcp.domain.ink import InkCache
 from scrawler_mcp.domain.content import Figure, Part, Row
 from scrawler_mcp.domain.document import Block, DiagramEnd, DiagramStart, Document, LegacyPage, LegacyText, Page
 from scrawler_mcp.domain.layout import LayoutScale
@@ -96,7 +97,7 @@ class DocumentTests(unittest.TestCase):
     def test_pdf_plan_matches_reparsed_published_pages(self):
         sections = [Section(f"B{i}", "calculation", lines=["word"]) for i in range(2)]
         source = parse_marked_page(markup(1, sections, []), "draft")
-        cache = {"text": {"word": [{"width": 30, "height": 18, "baseline": 12}]}}
+        cache = InkCache(items={"text": {"word": [{"width": 30, "height": 18, "baseline": 12}]}})
         plan = paginate(source.blocks, cache, 42, 6, page_count=2)
         with TemporaryDirectory() as work:
             for number, section in enumerate(sections, 1):

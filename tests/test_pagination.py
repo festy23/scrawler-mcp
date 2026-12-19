@@ -2,6 +2,7 @@ import unittest
 
 from scrawler_mcp.render.layout import FitError, layout
 from scrawler_mcp.render.paginate import paginate
+from scrawler_mcp.domain.ink import InkCache
 from scrawler_mcp.domain.content import Figure, Part, Row
 from scrawler_mcp.domain.document import Block
 
@@ -10,7 +11,7 @@ class PaginationTests(unittest.TestCase):
     def setUp(self):
         self.seed = 42
         self.margin = 6
-        self.cache = {"text": {"word": [{"width": 30, "height": 18, "baseline": 12}]}}
+        self.cache = InkCache(items={"text": {"word": [{"width": 30, "height": 18, "baseline": 12}]}})
         self.row = Row((Part("text", "word"),), break_before=True)
 
     def blocks(self, count, rows=4):

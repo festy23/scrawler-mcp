@@ -5,6 +5,7 @@ import math
 from random import Random
 
 from scrawler_mcp.domain.document import Block, Document, LegacyText, PageBlock
+from scrawler_mcp.domain.ink import InkCache, InkVariant
 from scrawler_mcp.domain.layout import MIN_DENSITY, MIN_SIZE_FACTOR, LayoutScale
 
 PAGE_W, PAGE_H = 210.0, 297.0
@@ -22,12 +23,12 @@ class FitError(ValueError):
 @dataclass(frozen=True)
 class Ink:
     text: str
-    item: dict
+    item: InkVariant
     space: float
     continuation: tuple[str, ...] = ()
 
     def width(self, scale):
-        return self.item["width"] * scale
+        return self.item.width * scale
 
 
 @dataclass(frozen=True)
@@ -61,10 +62,10 @@ def enters_diagram(box, diagram, bottom_gap=0):
 def position(ink, scale, x, y, angle, distance):
     rad = math.radians(angle)
     cosine, sine = math.cos(rad), math.sin(rad)
-    shift = -ink.item["baseline"] * scale
+    shift = -ink.item.baseline * scale
     points = []
-    for dx, dy in ((0, 0), (ink.item["width"], 0),
-                   (ink.item["width"], ink.item["height"]), (0, ink.item["height"])):
+    for dx, dy in ((0, 0), (ink.item.width, 0),
+                   (ink.item.width, ink.item.height), (0, ink.item.height)):
         local_x, local_y = distance + dx * scale, shift + dy * scale
         points.append((x + cosine * local_x - sine * local_y, y + sine * local_x + cosine * local_y))
     draw_x, draw_y = x + cosine * distance - sine * shift, y + sine * distance + cosine * shift
@@ -96,7 +97,7 @@ def vertical_clearance(above, below, left=None, right=None):
 
 
 class PageLayout:
-    def __init__(self, cache, page_number, seed, margin, scale, density):
+    def __init__(self, cache: InkCache, page_number, seed, margin, scale, density):
         self.cache = cache
         self.seed = seed * 1009 + page_number * 917
         self.rng = Random(self.seed)
@@ -128,11 +129,10 @@ class PageLayout:
         return self.legacy_diagrams + list(self.figures.values())
 
     def ink_for(self, kind, text, space=1, continuation=()):
-        candidates = self.cache[kind][text]
         key = (kind, text)
         count = self.occurrences.get(key, 0)
         self.occurrences[key] = count + 1
-        return Ink(text, candidates[count % len(candidates)], space, continuation)
+        return Ink(text, self.cache.variant(kind, text, count), space, continuation)
 
     def split_ink(self, ink):
         return [
@@ -522,7 +522,7 @@ def validate_margin(margin):
         raise ValueError("Page margin must be 5–15 mm.")
 
 
-def layout(document: Document, cache, seed: int, margin: float, *, fixed: LayoutScale | None = None):
+def layout(document: Document, cache: InkCache, seed: int, margin: float, *, fixed: LayoutScale | None = None):
     validate_margin(margin)
     errors = []
     options = (

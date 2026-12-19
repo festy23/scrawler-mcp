@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 
 from scrawler_mcp.domain.document import Block, Document, Page
+from scrawler_mcp.domain.ink import InkCache
 from scrawler_mcp.domain.layout import MIN_DENSITY, MIN_SIZE_FACTOR, LayoutScale, PaginationPlan
 from scrawler_mcp.render.layout import BASE_SCALE, PAGE_H, FitError, PageLayout, layout, validate_margin
 
@@ -79,7 +80,7 @@ def _plan(blocks, cuts, cache, seeds, margin, size, density, page_count):
     return None, failure
 
 
-def paginate(blocks: Sequence[Block], cache, seed: int, margin: float, *, page_count: int | None = None,
+def paginate(blocks: Sequence[Block], cache: InkCache, seed: int, margin: float, *, page_count: int | None = None,
              check_seeds: int = 0, min_size_factor: float | None = None) -> PaginationPlan:
     """Return ordered pages and one common scale/density for the requested seeds."""
     validate_margin(margin)

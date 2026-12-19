@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from scrawler_mcp.domain.document import Block, PageBlock
 from scrawler_mcp.domain.layout import LayoutScale
+from scrawler_mcp.render.cache import load_cache
 from scrawler_mcp.render.layout import FitError, PAGE_H, PAGE_W, PT_PER_MM, layout
 from scrawler_mcp.source import parse_sources, resolve_sources
 
@@ -22,9 +23,11 @@ from scrawler_mcp.source import parse_sources, resolve_sources
 def svg(page):
     paths = []
     for p in page.ink:
+        if not p.ink.item.path:
+            raise ValueError(f"Missing stroke path for {p.ink.text!r}")
         paths.append(
             f'<path transform="translate({p.x:.5f} {p.y:.5f}) rotate({p.angle:.5f}) scale({p.scale:.7f})" '
-            f'd={quoteattr(p.ink.item["path"])} stroke-width="{0.275 / p.scale:.5f}"/>'
+            f'd={quoteattr(p.ink.item.path)} stroke-width="{0.275 / p.scale:.5f}"/>'
         )
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{PAGE_W:g}mm" height="{PAGE_H:g}mm" '
@@ -98,10 +101,7 @@ def quality(placed):
     flagged = []
     for n, page in enumerate(placed, 1):
         for piece in page.ink:
-            item = piece.ink.item
-            notes = dict(item.get("risk") or {})
-            if item.get("misread"):
-                notes["misread"] = item.get("guess", "")
+            notes = piece.ink.item.review_notes()
             if notes:
                 flagged.append({"page": n, "box_mm": [round(v, 1) for v in piece.box], "text": piece.ink.text, "notes": notes})
     summary = {}
@@ -121,9 +121,7 @@ def review_sheets(stage, placed, target):
     rows, pages = [], {}
     for n, page in enumerate(placed, 1):
         for piece in page.ink:
-            notes = dict(piece.ink.item.get("risk") or {})
-            if piece.ink.item.get("misread"):
-                notes["misread"] = piece.ink.item.get("guess", "")
+            notes = piece.ink.item.review_notes()
             if not notes and not any(word in piece.ink.text for word in REVIEW_ALWAYS):
                 continue
             if n not in pages:
@@ -192,7 +190,7 @@ def main():
     if not args.check_only and output.exists():
         raise FileExistsError(f"{output} already exists. Move it into work to preserve it before exporting again.")
     document = parse_sources(sources)
-    cache = json.loads((work / "ink-cache.json").read_text(encoding="utf-8"))["items"]
+    cache = load_cache(work / "ink-cache.json")
     if (args.size_factor is None) != (args.density is None):
         raise ValueError("Set both size_factor and density for fixed page layout.")
     fixed = LayoutScale(args.size_factor, args.density) if args.size_factor is not None else None
@@ -212,9 +210,9 @@ def main():
         "density": placed[0].density if placed else None,
         "sources": [str(p.name) for p in sources],
         "recognition_warnings": [
-            {"page": n, "line": x.ink.text, "read": x.ink.item.get("guess", "")}
+            {"page": n, "line": x.ink.text, "read": x.ink.item.guess}
             for n, page in enumerate(placed, 1) for x in page.ink
-            if x.ink.item.get("misread", x.ink.item.get("cer"))
+            if x.ink.item.recognition_warning
         ],
         "quality": quality(placed),
         "pages": [

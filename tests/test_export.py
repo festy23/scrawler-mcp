@@ -38,12 +38,13 @@ class ExportTests(unittest.TestCase):
     def test_verify_exports_accepts_a_figure_shorter_than_one_pixel(self):
         from scrawler_mcp.render.export import draw, verify_exports
         from scrawler_mcp.render.layout import layout
+        from scrawler_mcp.domain.ink import InkCache
         from scrawler_mcp.domain.content import Figure
         from scrawler_mcp.domain.document import Block, Document, Page
 
         figure = Figure("F1", "B1", after="block_start", side="full", width_pct=100, height_mm=0.01)
         block = Block(id="B1", role="figure", figure=figure)
-        pages, _ = layout(Document(pages=(Page(blocks=(block,)),)), {}, seed=42, margin=6)
+        pages, _ = layout(Document(pages=(Page(blocks=(block,)),)), InkCache(items={}), seed=42, margin=6)
 
         with TemporaryDirectory() as directory:
             stage = Path(directory)

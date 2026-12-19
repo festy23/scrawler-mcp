@@ -7,6 +7,8 @@ import sys
 
 import numpy as np
 
+from scrawler_mcp.domain.ink import InkVariant
+from scrawler_mcp.render.cache import resume_cache, save_cache
 from scrawler_mcp.runtime import ROOT
 from scrawler_mcp.source import parse_sources, resolve_sources
 
@@ -631,7 +633,7 @@ def rejected_items(work, items, fresh):
             raise ValueError(
                 f"rejected.json: the cache has no variant {index} of {entry['kind']} {entry['text']!r}"
             )
-        redo.append((entry["kind"], entry["text"], index, variants[index].get("reroll", 0) + 1))
+        redo.append((entry["kind"], entry["text"], index, variants[index].reroll + 1))
     path.replace(work / f"rejected-applied-{sha256(path.read_bytes()).hexdigest()[:8]}.json")
     return redo
 
@@ -653,10 +655,9 @@ def main():
     fingerprint = sha256(Path(__file__).read_bytes() + Path(__file__).with_name("legibility.py").read_bytes()
                          + args.ref.read_bytes() + args.ref_text.read_bytes()).hexdigest()
     work = sources[0].parent
-    cache = work / "ink-cache.json"
-    saved = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
-    fresh = saved.get("fingerprint") != fingerprint
-    items = {"text": {}, "math": {}} if fresh else saved["items"]
+    cache_path = work / "ink-cache.json"
+    cache, fresh = resume_cache(cache_path, fingerprint)
+    items = cache.items
     todo = [(kind, text, count) for (kind, text), count in document.ink_requests().items()
             if len(items[kind].get(text, [])) < count]
     redo = rejected_items(work, items, fresh)
@@ -679,25 +680,20 @@ def main():
         unchecked.update(writer.guard.unscored)
         return result
 
-    def save():
-        temp = cache.with_suffix(".tmp")
-        temp.write_text(json.dumps({"fingerprint": fingerprint, "items": items}, ensure_ascii=False), encoding="utf-8")
-        temp.replace(cache)
-
     for i, (kind, text, count) in enumerate(todo, 1):
         variants = items[kind].setdefault(text, [])
         for variant in range(len(variants), count):
-            variants.append(generate(kind, text, seed_of(kind, text, variant)))
+            variants.append(InkVariant.model_validate(generate(kind, text, seed_of(kind, text, variant))))
         print(f"{i}/{len(todo)} {kind}: {text[:68]}", flush=True)
-        save()
+        save_cache(cache_path, cache)
     for kind, text, variant, reroll in redo:
         result = generate(kind, text, seed_of(kind, text, variant, reroll))
         result["reroll"] = reroll
-        items[kind][text][variant] = result
+        items[kind][text][variant] = InkVariant.model_validate(result)
         print(f"Drawn again {kind}: {text[:68]} (variant {variant}, reroll {reroll})", flush=True)
-        save()
-    doubtful = sum(1 for variants in items["math"].values() for item in variants if item.get("risk"))
-    misreads = sum(1 for variants in items["text"].values() for item in variants if item.get("misread"))
+        save_cache(cache_path, cache)
+    doubtful = sum(1 for variants in items["math"].values() for item in variants if item.risk)
+    misreads = sum(1 for variants in items["text"].values() for item in variants if item.misread)
     print(f"Handwriting: {sum(map(len, items['math'].values()))} formulas, {sum(map(len, items['text'].values()))} text fragments; "
           f"{doubtful} formulas and {misreads} text fragments to look at on the review sheet.")
     if unchecked:

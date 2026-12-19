@@ -14,6 +14,7 @@ import subprocess
 import sys
 
 from scrawler_mcp import runtime
+from scrawler_mcp.render.cache import load_cache
 from scrawler_mcp.render.paginate import paginate
 from scrawler_mcp.pdf.content import prepare_content
 from scrawler_mcp.pdf.extract import extract_pdf
@@ -187,7 +188,7 @@ def _process(work, args):
     _run("scrawler_mcp.render.ink_worker", PYTHON, ["--launcher-pid", os.getpid(), draft, "--ref", reference, "--ref-text", reference_text],
          MODEL)
 
-    cache = _read(work / "ink-cache.json")["items"]
+    cache = load_cache(work / "ink-cache.json")
     seed = options["seed"]
     checked = options["check_seeds"]
     plan = paginate(
