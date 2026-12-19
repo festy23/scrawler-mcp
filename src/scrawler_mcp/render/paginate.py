@@ -1,8 +1,10 @@
 """Choose A4 page breaks from measured handwriting and figure geometry."""
 
-from scrawler_mcp.render.layout import (
-    BASE_SCALE, MIN_DENSITY, MIN_SIZE_FACTOR, PAGE_H, FitError, PageLayout, layout, validate_margin,
-)
+from collections.abc import Sequence
+
+from scrawler_mcp.domain.document import Block, Document, Page
+from scrawler_mcp.domain.layout import MIN_DENSITY, MIN_SIZE_FACTOR, LayoutScale, PaginationPlan
+from scrawler_mcp.render.layout import BASE_SCALE, PAGE_H, FitError, PageLayout, layout, validate_margin
 
 AUTO_MIN_SIZE_FACTOR = .84
 
@@ -77,7 +79,8 @@ def _plan(blocks, cuts, cache, seeds, margin, size, density, page_count):
     return None, failure
 
 
-def paginate(blocks, cache, seed, margin, *, page_count=None, check_seeds=0, min_size_factor=None):
+def paginate(blocks: Sequence[Block], cache, seed: int, margin: float, *, page_count: int | None = None,
+             check_seeds: int = 0, min_size_factor: float | None = None) -> PaginationPlan:
     """Return ordered pages and one common scale/density for the requested seeds."""
     validate_margin(margin)
     if not isinstance(check_seeds, int) or check_seeds < 0:
@@ -95,7 +98,7 @@ def paginate(blocks, cache, seed, margin, *, page_count=None, check_seeds=0, min
     # A standalone task number stays with the following content.
     cuts = [
         i for i, block in enumerate(blocks[:-1], 1)
-        if len(block.rows) != 1 or not block.rows[0].number
+        if len(block.rows) != 1 or not block.starts_number
     ]
     cuts = [0, *cuts, len(blocks)]
     if page_count is not None and page_count >= len(cuts):
@@ -108,9 +111,11 @@ def paginate(blocks, cache, seed, margin, *, page_count=None, check_seeds=0, min
     for size, density in _sizes(min_size_factor):
         pages, failure = _plan(blocks, cuts, cache, seeds, margin, size, density, page_count)
         if pages is not None:
+            document = Document(pages=tuple(Page(id=f"{i:02}", blocks=tuple(page)) for i, page in enumerate(pages, 1)))
+            scale = LayoutScale(size, density)
             for trial_seed in seeds:
-                layout(pages, cache, trial_seed, margin, size_factor=size, density=density)
-            return pages, size, density
+                layout(document, cache, trial_seed, margin, fixed=scale)
+            return PaginationPlan(document, scale)
 
     target = f"exactly {page_count}" if page_count is not None else "automatic"
     raise FitError(f"Cannot fit {target} A4 pages at size factor {min_size_factor:g} or higher. {failure}")

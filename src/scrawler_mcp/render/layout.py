@@ -4,13 +4,14 @@ from dataclasses import dataclass
 import math
 from random import Random
 
+from scrawler_mcp.domain.document import Block, Document, LegacyText, PageBlock
+from scrawler_mcp.domain.layout import MIN_DENSITY, MIN_SIZE_FACTOR, LayoutScale
+
 PAGE_W, PAGE_H = 210.0, 297.0
 PT_PER_MM = 72 / 25.4
 DIAGRAM_SHARE = 0.33
 DIAGRAM_CLEARANCE = 7.0
 BASE_SCALE = 0.80 / PT_PER_MM
-MIN_SIZE_FACTOR = .76
-MIN_DENSITY = .66
 FULL_FIGURE_GAP = 1.0
 
 
@@ -266,7 +267,7 @@ class PageLayout:
         })
         return y, box[1]
 
-    def block(self, block_index, block):
+    def block(self, block_index: int, block: PageBlock) -> None:
         if block.kind == "diagram_start":
             top = self.bottom + DIAGRAM_CLEARANCE
             x1 = PAGE_W - self.margin
@@ -290,7 +291,7 @@ class PageLayout:
             if spacing_rng.random() < 0.65:
                 self.block_density *= spacing_rng.uniform(0.87, 1.13)
 
-        starts_number = bool(block.rows) and block.rows[0].number
+        starts_number = block.starts_number if isinstance(block, Block) else block.kind == "number"
         angle = self.rng.uniform(-2.7, 2.7)
         if self.rng.random() < 0.30:
             angle *= 0.22
@@ -303,23 +304,23 @@ class PageLayout:
             indent = self.rng.uniform(2.5, 10)
         if self.active:
             indent = min(indent, 8)
-        if block.aside:
+        if isinstance(block, LegacyText) and block.aside:
             indent += min(25, (self.right - self.left) * 0.18)
-        if block.kind == "number" or starts_number:
+        if starts_number:
             indent = min(indent, 8)
         if not self.rows and not self.figures:
             block_gap = 0.0
-        elif block.role == "continuation":
+        elif isinstance(block, Block) and block.role == "continuation":
             block_gap = 0.6 * self.density
         else:
             block_gap = self.rng.uniform(1.7, 3.9) * self.density
-            if block.kind == "number" or starts_number:
+            if starts_number:
                 block_gap += self.rng.uniform(1.2, 2.8)
             elif self.last_kind == "number":
                 block_gap = 0.0
         start = self.bottom + block_gap
 
-        figure = block.figure
+        figure = block.figure if isinstance(block, Block) else None
         figure_pending = None
         if figure is not None:
             if figure.after == "block_start" or not starts_number:
@@ -521,7 +522,7 @@ def validate_margin(margin):
         raise ValueError("Page margin must be 5–15 mm.")
 
 
-def layout(pages, cache, seed, margin, *, size_factor=None, density=None):
+def layout(document: Document, cache, seed: int, margin: float, *, fixed: LayoutScale | None = None):
     validate_margin(margin)
     errors = []
     options = (
@@ -540,18 +541,14 @@ def layout(pages, cache, seed, margin, *, size_factor=None, density=None):
         (.78, .68),
         (MIN_SIZE_FACTOR, MIN_DENSITY),
     )
-    if size_factor is not None or density is not None:
-        if size_factor is None or density is None:
-            raise ValueError("Set both size_factor and density for fixed page layout.")
-        if not MIN_SIZE_FACTOR <= size_factor <= 1 or not MIN_DENSITY <= density <= 1:
-            raise ValueError(f"Size factor must be {MIN_SIZE_FACTOR}–1 and density {MIN_DENSITY}–1.")
-        options = ((size_factor, density),)
+    if fixed is not None:
+        options = ((fixed.size_factor, fixed.density),)
     for size, density in options:
         result = []
         try:
-            for page_index, blocks in enumerate(pages, 1):
+            for page_index, source in enumerate(document.pages, 1):
                 page = PageLayout(cache, page_index, seed, margin, BASE_SCALE * size, density)
-                for index, block in enumerate(blocks):
+                for index, block in enumerate(source.blocks):
                     page.block(index, block)
                 page.verify()
                 result.append(page)

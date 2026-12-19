@@ -1,5 +1,4 @@
 import argparse
-from collections import Counter
 from functools import cached_property
 from hashlib import sha256
 import json
@@ -9,7 +8,7 @@ import sys
 import numpy as np
 
 from scrawler_mcp.runtime import ROOT
-from scrawler_mcp.source import parse_sources, requests, resolve_sources
+from scrawler_mcp.source import parse_sources, resolve_sources
 
 sys.path.insert(0, str(ROOT / "model"))
 
@@ -611,11 +610,6 @@ def write_text(model, reference, text, seed):
     return result
 
 
-def repeat_counts(pages):
-    return Counter((part.kind, part.text) for page in pages for block in page
-                   for row in block.rows for part in row.parts)
-
-
 def rejected_items(work, items, fresh):
     """work/rejected.json names fragments to draw again: [{"kind", "text", "variant"?, "note"?}].
 
@@ -655,7 +649,7 @@ def main():
     cli.add_argument("--ref-text", type=Path, required=True)
     args = cli.parse_args()
     sources = resolve_sources(args.source)
-    pages = parse_sources(sources)
+    document = parse_sources(sources)
     fingerprint = sha256(Path(__file__).read_bytes() + Path(__file__).with_name("legibility.py").read_bytes()
                          + args.ref.read_bytes() + args.ref_text.read_bytes()).hexdigest()
     work = sources[0].parent
@@ -663,9 +657,8 @@ def main():
     saved = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
     fresh = saved.get("fingerprint") != fingerprint
     items = {"text": {}, "math": {}} if fresh else saved["items"]
-    counts = repeat_counts(pages)
-    todo = [(kind, text, min(4, counts[kind, text] or 1)) for kind, text in dict.fromkeys(requests(pages))]
-    todo = [(kind, text, count) for kind, text, count in todo if len(items[kind].get(text, [])) < count]
+    todo = [(kind, text, count) for (kind, text), count in document.ink_requests().items()
+            if len(items[kind].get(text, [])) < count]
     redo = rejected_items(work, items, fresh)
     if not todo and not redo:
         print("Using cached handwriting")

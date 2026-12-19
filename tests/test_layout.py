@@ -1,7 +1,8 @@
 import unittest
 
 from scrawler_mcp.render.layout import DIAGRAM_CLEARANCE, FitError, PageLayout
-from scrawler_mcp.source import Block, Figure, Part, Row
+from scrawler_mcp.domain.content import Figure, Part, Row
+from scrawler_mcp.domain.document import Block
 
 
 class FigureLayoutTests(unittest.TestCase):
@@ -9,9 +10,9 @@ class FigureLayoutTests(unittest.TestCase):
         item = {"width": 35, "height": 12, "baseline": 9}
         page = PageLayout({"text": {"word": [item]}}, 1, 7, 15, 0.3, 2)
         rows = tuple(Row((Part("text", "word"),), break_before=True) for _ in range(count))
-        page.block(0, Block("block", rows[:1], figure=figure))
+        page.block(0, Block(figure.anchor if figure else "A", "setup", rows[:1], figure=figure))
         if count > 1:
-            page.block(1, Block("block", rows[1:]))
+            page.block(1, Block("next", "calculation", rows[1:]))
         return page
 
     def test_fixed_figure_does_not_push_next_block_below_it(self):
@@ -56,8 +57,8 @@ class FigureLayoutTests(unittest.TestCase):
                 page = PageLayout(cache, 1, 0, 15, 0.3, 2)
                 figure = Figure("F", "B", after="block_start", side="left", width_pct=width_pct, height_mm=16)
                 next_row = Row(tuple(Part("text", word) for word in words), break_before=True)
-                page.block(0, Block("block", (setup,), figure=figure))
-                page.block(1, Block("block", (first, next_row)))
+                page.block(0, Block("B", "setup", (setup,), figure=figure))
+                page.block(1, Block("next", "calculation", (first, next_row)))
 
                 _, _, figure_right, figure_bottom = page.diagrams[0]
                 first_left, first_top, _, _ = page.rows[1]["bounds_mm"]
@@ -81,14 +82,14 @@ class FigureLayoutTests(unittest.TestCase):
             with self.subTest(figure=second):
                 page = self.layout(first)
                 with self.assertRaisesRegex(FitError, "'first' and 'second' overlap"):
-                    page.block(1, Block("block", (row,), figure=second))
+                    page.block(1, Block("B", "calculation", (row,), figure=second))
 
     def test_disjoint_figures_on_opposite_sides_can_share_a_vertical_band(self):
         row = Row((Part("text", "word"),))
         first = Figure("first", "A", after="block_start", side="left", height_mm=40)
         second = Figure("second", "B", after="block_start", side="right", height_mm=40)
         page = self.layout(first)
-        page.block(1, Block("block", (row,), figure=second))
+        page.block(1, Block("B", "calculation", (row,), figure=second))
 
         first_box, second_box = page.diagrams
         self.assertLess(second_box[1], first_box[3])
@@ -100,7 +101,7 @@ class FigureLayoutTests(unittest.TestCase):
         page = PageLayout({"text": {"word": [item]}}, 1, 7, 15, 0.3, 2)
         heading = Row((Part("text", "word"),), number=True)
         figure = Figure("F", "B", min_height_mm=0)
-        page.block(0, Block("block", (heading,), figure=figure))
+        page.block(0, Block("B", "setup", (heading,), figure=figure))
         self.assertEqual(page.diagrams, [])
         page.verify()
 
@@ -112,8 +113,8 @@ class FigureLayoutTests(unittest.TestCase):
             with self.subTest(side=side):
                 page = PageLayout(cache, 1, 7, 15, 0.3, 2)
                 figure = Figure("F", "B", after="block_start", side=side, height_mm=27)
-                page.block(0, Block("block", (row,), figure=figure))
-                page.block(1, Block("block", (row,) * 6))
+                page.block(0, Block("B", "setup", (row,), figure=figure))
+                page.block(1, Block("next", "calculation", (row,) * 6))
                 page.verify()
                 left, top, right, bottom = page.diagrams[0]
                 alongside = [r for r in page.rows if r["bounds_mm"][1] < bottom and r["bounds_mm"][3] > top]
@@ -137,7 +138,7 @@ class FigureLayoutTests(unittest.TestCase):
         page = PageLayout(cache, 1, 7, 15, 0.3, 2)
         figure = Figure("F", "B", after="block_start", height_mm=40)
         row = Row((Part("math", "a=b", continuation=("a", "=b")),))
-        page.block(0, Block("block", (row,), figure=figure))
+        page.block(0, Block("B", "setup", (row,), figure=figure))
         self.assertEqual([r["text"] for r in page.rows], ["a", "=b"])
         self.assertLess(page.bottom, page.diagrams[0][3])
         page.verify()
@@ -154,7 +155,7 @@ class FigureLayoutTests(unittest.TestCase):
         page = PageLayout({"text": {"word": [item]}}, 1, 7, 15, 0.3, 2)
         rows = (Row((Part("text", "word"),), number=True), Row((Part("text", "word"),)))
         figure = Figure("F", "B", side="full", width_pct=100, height_mm=40)
-        page.block(0, Block("block", rows, figure=figure))
+        page.block(0, Block("B", "setup", rows, figure=figure))
         _, top, _, bottom = page.diagrams[0]
         self.assertLess(page.rows[0]["bounds_mm"][3], top)
         self.assertGreater(page.rows[1]["bounds_mm"][1], bottom)

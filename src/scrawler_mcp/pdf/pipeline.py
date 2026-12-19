@@ -18,7 +18,7 @@ from scrawler_mcp.render.paginate import paginate
 from scrawler_mcp.pdf.content import prepare_content
 from scrawler_mcp.pdf.extract import extract_pdf
 from scrawler_mcp.pdf.markup import build_flow, markup
-from scrawler_mcp.source import parse_sources
+from scrawler_mcp.source import parse_marked_page, parse_sources
 
 ROOT = runtime.ROOT
 MODEL = ROOT / "model"
@@ -180,8 +180,9 @@ def _process(work, args):
     margin = options["margin_mm"]
     sections, figures = build_flow(content["pages"], margin)
     draft = work / "pdf-flow.scrawler"
-    _write(draft, markup(1, sections, figures))
-    blocks, = parse_sources([draft])
+    text = markup(1, sections, figures)
+    draft_page = parse_marked_page(text, draft)
+    _write(draft, text)
     # The worker exits together with this process and honours SCRAWLER_DISABLE_MKLDNN, as in generate.py.
     _run("scrawler_mcp.render.ink_worker", PYTHON, ["--launcher-pid", os.getpid(), draft, "--ref", reference, "--ref-text", reference_text],
          MODEL)
@@ -189,25 +190,26 @@ def _process(work, args):
     cache = _read(work / "ink-cache.json")["items"]
     seed = options["seed"]
     checked = options["check_seeds"]
-    pages, size, density = paginate(
-        blocks, cache, seed, margin, page_count=options["pages"] or None,
+    plan = paginate(
+        draft_page.blocks, cache, seed, margin, page_count=options["pages"] or None,
         check_seeds=checked, min_size_factor=options["min_size_factor"],
     )
+    pages = [page.blocks for page in plan.document.pages]
     by_id = {section.id: section for section in sections}
     page_specs = [[by_id[block.id] for block in page] for page in pages]
     sources = _publish_sources(work, page_specs, figures)
-    if parse_sources(sources) != pages:
+    if parse_sources(sources) != plan.document:
         raise ValueError("Per-page TXT serialization changed the checked content.")
     page_numbers = {block.id: index for index, page in enumerate(pages, 1) for block in page}
     _json(work / "pdf-pagination.json", {
-        "requested_pages": options["pages"] or None, "size_factor": size, "density": density,
+        "requested_pages": options["pages"] or None, "size_factor": plan.scale.size_factor, "density": plan.scale.density,
         "sources": [path.name for path in sources],
         "pages": [[{"id": block.id, "source_items": [x["id"] for x in by_id[block.id].items]}
                    for block in page] for page in pages],
         "figures": [{**figure, "output_page": page_numbers[figure["anchor"]]} for figure in figures],
     })
     export_args = [*sources, "--seed", seed, "--margin-mm", margin, "--check-seeds", checked,
-                   "--size-factor", size, "--density", density]
+                   "--size-factor", plan.scale.size_factor, "--density", plan.scale.density]
     if args.prepare_only:
         export_args.append("--check-only")
     _run("scrawler_mcp.render.export", sys.executable, export_args, ROOT)

@@ -10,11 +10,18 @@ Two input styles are supported:
 Service comments control layout only and are never drawn.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
-from math import isfinite
 from pathlib import Path
 import re
+from typing import get_args
+
+from pydantic import TypeAdapter, ValidationError
+
+from scrawler_mcp.domain.content import Figure, Part, Row
+from scrawler_mcp.domain.document import (
+    Block, BlockRole, DiagramEnd, DiagramStart, Document, LegacyPage, LegacyText, Page,
+)
 
 MARK = re.compile(r"\[diagram:(\d+(?:\.\d+)?)mm\]")
 NUMBER = re.compile(r"#\s+([0-9]+(?:\.[0-9]+)*(?:\))?)")
@@ -26,45 +33,8 @@ ATTR = re.compile(r"([A-Za-z_]+)=([^=]+)")
 TAG = re.compile(r"\([0-9]+\)")
 MARKUP_HINT = re.compile(r"\s*//\s*@")
 SURROGATE = re.compile(r"[\uD800-\uDFFF]")
-ROLES = {"setup", "calculation", "generalization", "continuation", "figure"}
-
-
-@dataclass(frozen=True)
-class Part:
-    kind: str
-    text: str
-    space: float = 1.0
-    continuation: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class Row:
-    parts: tuple[Part, ...]
-    number: bool = False
-    break_before: bool = False
-
-
-@dataclass(frozen=True)
-class Figure:
-    id: str
-    anchor: str
-    after: str = "task_number"
-    side: str = "right"
-    width_pct: float = 33.0
-    height_mm: float | None = None  # None means auto
-    min_height_mm: float = 40.0
-
-
-@dataclass(frozen=True)
-class Block:
-    kind: str
-    rows: tuple[Row, ...] = ()
-    height: float = 0
-    aside: bool = False
-    id: str = ""
-    role: str = ""
-    task: str = ""
-    figure: Figure | None = None
+ROLES = get_args(BlockRole)
+FIGURE = TypeAdapter(Figure)
 
 
 def break_math(tex, kind):
@@ -102,7 +72,7 @@ def phrases(text, limit=30):
             yield " ".join(buffer)
 
 
-def parse_row(line):
+def parse_row(line: str) -> tuple[Part, ...]:
     segments = re.split(r"(?<!\\)\$", line)
     if len(segments) % 2 == 0:
         raise ValueError(f"Unclosed LaTeX expression: {line}")
@@ -153,91 +123,85 @@ def _attributes(raw, allowed):
     return values
 
 
-def _figure(raw):
-    attrs = _attributes(
-        raw, {"id", "anchor", "after", "side", "width_pct", "height_mm", "min_height_mm"}
-    )
+def _figure(raw: str) -> Figure:
+    attrs = _attributes(raw, {"id", "anchor", "after", "side", "width_pct", "height_mm", "min_height_mm"})
     for required in ("id", "anchor"):
         if required not in attrs:
             raise ValueError(f"@figure needs {required}=...")
-    after = attrs.get("after", "task_number")
-    if after not in ("task_number", "block_start"):
-        raise ValueError("after must be task_number or block_start")
-    side = attrs.get("side", "right")
-    if side not in ("right", "left", "full"):
-        raise ValueError("side must be right, left, or full")
+    if attrs.get("height_mm") == "auto":
+        del attrs["height_mm"]
+    messages = {
+        "after": "after must be task_number or block_start",
+        "side": "side must be right, left, or full",
+        "width_pct": "width_pct must be 100 for side=full or 5–80 for a side figure",
+        "height_mm": "height_mm must be auto or a positive number",
+        "min_height_mm": "min_height_mm must be a non-negative number",
+    }
     try:
-        width_pct = float(attrs.get("width_pct", 100 if side == "full" else 33))
-        if side == "full" and width_pct != 100:
-            raise ValueError
-        if side != "full" and not 5 <= width_pct <= 80:
-            raise ValueError
-    except ValueError:
-        raise ValueError("width_pct must be 100 for side=full or 5–80 for a side figure") from None
-    height_value = attrs.get("height_mm", "auto")
-    if height_value == "auto":
-        height = None
-    else:
-        try:
-            height = float(height_value)
-            if not isfinite(height) or height <= 0:
-                raise ValueError
-        except ValueError:
-            raise ValueError("height_mm must be auto or a positive number") from None
-    try:
-        minimum = float(attrs.get("min_height_mm", Figure.min_height_mm))
-        if not isfinite(minimum) or minimum < 0:
-            raise ValueError
-    except ValueError:
-        raise ValueError("min_height_mm must be a non-negative number") from None
-    if side == "full" and height is None and not minimum:
-        raise ValueError("a full-width figure must have a positive height")
-    return Figure(attrs["id"], attrs["anchor"], after, side, width_pct, height, minimum)
+        return FIGURE.validate_python(attrs, strict=False)
+    except ValidationError as exc:
+        error = exc.errors()[0]
+        if error["loc"] and error["loc"][0] in messages:
+            raise ValueError(messages[error["loc"][0]]) from None
+        raise ValueError(error["msg"].removeprefix("Value error, ")) from None
 
 
-def _parse_marked(text, path):
-    pages = []
-    current_page = None
-    page_start = None
-    current = None
-    figures = []
+@dataclass
+class _BlockDraft:
+    id: str
+    role: BlockRole
+    task: str
+    preserve_lines: bool
+    where: str
+    rows: list[Row] = field(default_factory=list)
+
+
+@dataclass
+class _PageDraft:
+    id: str | None = None
+    blocks: dict[str, _BlockDraft] = field(default_factory=dict)
+    figures: dict[str, tuple[str, Figure]] = field(default_factory=dict)
+
+    def finish(self) -> Page:
+        anchors = {}
+        for where, figure in self.figures.values():
+            if figure.anchor not in self.blocks:
+                raise ValueError(f"{where}: figure {figure.id!r} anchor {figure.anchor!r} must name a block on the same page")
+            if figure.anchor in anchors:
+                raise ValueError(f"{where}: block {figure.anchor!r} already has a figure")
+            anchors[figure.anchor] = where, figure
+
+        blocks = []
+        for draft in self.blocks.values():
+            where, figure = anchors.get(draft.id, (draft.where, None))
+            try:
+                blocks.append(Block(draft.id, draft.role, tuple(draft.rows), draft.task, figure))
+            except ValidationError as exc:
+                error = exc.errors()[0]
+                location = draft.where if draft.role == "figure" else where
+                message = error["msg"].removeprefix("Value error, ")
+                raise ValueError(f"{location}: {message}") from None
+        return Page(id=self.id, blocks=tuple(blocks))
+
+
+def _parse_marked(text: str, path: str | Path) -> Document:
+    pages: list[_PageDraft] = []
+    current: _BlockDraft | None = None
     page_ids = set()
-    figure_ids = set()
-    block_locations = {}
     pending_break = False
+    page_start = None
 
-    def start_page(where):
-        nonlocal current_page, page_start
-        if current is not None:
-            raise ValueError("page marker inside a block")
-        if current_page is not None:
-            if page_start is None:
-                raise ValueError("@page must precede the first block or figure")
-            if not current_page:
-                raise ValueError("empty page before the next @page")
-            pages.append(current_page)
-        current_page = []
-        page_start = where
-        figure_ids.clear()
-
-    def finish_block():
-        nonlocal current, pending_break
-        if current is None:
-            raise ValueError("@endblock without @block")
-        if not current["rows"] and current["role"] != "figure":
-            raise ValueError(f"empty block {current['id']!r}")
-        current_page.append(
-            Block("block", tuple(current["rows"]), id=current["id"], role=current["role"], task=current["task"])
-        )
-        current = None
-        pending_break = False
+    def page() -> _PageDraft:
+        if not pages:
+            pages.append(_PageDraft())
+        return pages[-1]
 
     for line_number, raw in enumerate(text.splitlines(), 1):
         where = f"{path}:{line_number}"
         line = raw.strip()
         try:
             if not line:
-                if current is not None and current["rows"]:
+                if current is not None and current.rows:
                     pending_break = True
                 continue
             comment = COMMENT.match(line)
@@ -271,7 +235,14 @@ def _parse_marked(text, path):
                         raise ValueError("only format=A4 is supported")
                     if attrs["id"] in page_ids:
                         raise ValueError(f"duplicate page id {attrs['id']!r}")
-                    start_page(where)
+                    if current is not None:
+                        raise ValueError("page marker inside a block")
+                    if pages and pages[-1].id is None:
+                        raise ValueError("@page must precede the first block or figure")
+                    if pages and not pages[-1].blocks:
+                        raise ValueError("empty page before the next @page")
+                    pages.append(_PageDraft(attrs["id"]))
+                    page_start = where
                     page_ids.add(attrs["id"])
                     continue
                 elif command == "@block":
@@ -287,33 +258,30 @@ def _parse_marked(text, path):
                     line_mode = attrs.get("lines", "flow")
                     if line_mode not in ("flow", "preserve"):
                         raise ValueError("lines must be flow or preserve")
-                    block_key = (len(pages), attrs["id"])
-                    if block_key in block_locations:
+                    if attrs["id"] in page().blocks:
                         raise ValueError(f"duplicate block id {attrs['id']!r}")
-                    block_locations[block_key] = where
-                    if current_page is None:
-                        current_page = []  # Single marked page without a header, for compatibility.
-                    current = {
-                        "id": attrs["id"], "role": attrs["role"], "task": attrs.get("task", ""),
-                        "preserve_lines": line_mode == "preserve", "rows": [],
-                    }
+                    current = _BlockDraft(attrs["id"], attrs["role"], attrs.get("task", ""),
+                                          line_mode == "preserve", where)
                     pending_break = False
                     continue
                 elif command == "@endblock":
                     if rest:
                         raise ValueError("@endblock takes no options")
-                    finish_block()
+                    if current is None:
+                        raise ValueError("@endblock without @block")
+                    if not current.rows and current.role != "figure":
+                        raise ValueError(f"empty block {current.id!r}")
+                    page().blocks[current.id] = current
+                    current = None
+                    pending_break = False
                     continue
                 elif command == "@figure":
                     if current is not None:
                         raise ValueError("@figure must be declared outside a block")
                     figure = _figure(rest)
-                    if figure.id in figure_ids:
+                    if figure.id in page().figures:
                         raise ValueError(f"duplicate figure id {figure.id!r}")
-                    figure_ids.add(figure.id)
-                    figures.append((len(pages), where, figure))
-                    if current_page is None:
-                        current_page = []
+                    page().figures[figure.id] = (where, figure)
                     continue
                 else:
                     raise ValueError(f"unknown service directive {command!r}")
@@ -321,25 +289,25 @@ def _parse_marked(text, path):
                 raise ValueError("text outside // @block ... // @endblock")
             if not encoded_line and is_legacy_marker(line):
                 raise ValueError("legacy markers cannot be mixed with @block markup")
-            previous = current["rows"][-1] if current["rows"] else None
+            previous = current.rows[-1] if current.rows else None
             if (TAG.fullmatch(line) and previous and not previous.number
                     and all(part.kind == "math" for part in previous.parts)):
-                if current["preserve_lines"]:
-                    current["rows"].append(Row((Part("math", line),), break_before=True))
+                if current.preserve_lines:
+                    current.rows.append(Row((Part("math", line),), break_before=True))
                 else:
-                    current["rows"][-1] = replace(
+                    current.rows[-1] = replace(
                         previous, parts=previous.parts + (Part("math", line, 2.5),)
                     )
                 pending_break = False
                 continue
             if PLAIN_NUMBER.fullmatch(line):
-                first_row = not current["rows"]
-                task = current["task"]
+                first_row = not current.rows
+                task = current.task
                 explicit = bool(task) and line.rstrip(")") == task.rstrip(")")
                 inferred = not task and UNAMBIGUOUS_TASK_NUMBER.fullmatch(line)
-                starts_setup = first_row and current["role"] == "setup"
+                starts_setup = first_row and current.role == "setup"
                 if starts_setup and (explicit or inferred):
-                    current["rows"].append(
+                    current.rows.append(
                         Row((Part("math", number_text(line)),), number=True, break_before=True)
                     )
                     pending_break = False
@@ -351,57 +319,30 @@ def _parse_marked(text, path):
                 parts = (Part("math", line),)
             else:
                 parts = parse_row(line)
-            start_line = current["preserve_lines"] or not previous or pending_break or previous.number
-            current["rows"].append(Row(parts, break_before=start_line))
+            start_line = current.preserve_lines or not previous or pending_break or previous.number
+            current.rows.append(Row(parts, break_before=start_line))
             pending_break = False
         except ValueError as exc:
             raise ValueError(f"{where}: {exc}") from exc
 
     if current is not None:
-        where = block_locations[len(pages), current["id"]]
-        raise ValueError(f"{where}: unclosed block {current['id']!r}")
-    if current_page is not None:
-        if not current_page:
-            where = page_start or figures[0][1]
-            raise ValueError(f"{where}: empty final page")
-        pages.append(current_page)
+        raise ValueError(f"{current.where}: unclosed block {current.id!r}")
     if not pages:
         raise ValueError(f"{path}: no pages found")
-
-    # Attach figures to their anchored blocks and validate references.
-    for page_index, where, figure in figures:
-        page = pages[page_index]
-        match = next(((i, block) for i, block in enumerate(page) if block.id == figure.anchor), None)
-        if match is None:
-            raise ValueError(f"{where}: figure {figure.id!r} anchor {figure.anchor!r} must name a block on the same page")
-        block_index, block = match
-        if block.figure is not None:
-            raise ValueError(f"{where}: block {block.id!r} already has a figure")
-        if figure.after == "task_number":
-            if not block.rows or not block.rows[0].number:
-                raise ValueError(
-                    f"{where}: figure {figure.id!r} uses after=task_number, "
-                    f"but block {block.id!r} does not start with a task number line"
-                )
-        page[block_index] = replace(block, figure=figure)
-    for page_index, page in enumerate(pages):
-        for block in page:
-            if block.role == "figure" and (
-                block.figure is None or block.figure.after != "block_start" or block.figure.side != "full"
-            ):
-                where = block_locations[page_index, block.id]
-                raise ValueError(f"{where}: figure block {block.id!r} needs a full-width figure with after=block_start")
-    return pages
+    if not pages[-1].blocks:
+        where = page_start or next(iter(pages[-1].figures.values()))[0]
+        raise ValueError(f"{where}: empty final page")
+    return Document(pages=tuple(draft.finish() for draft in pages))
 
 
-def _parse_legacy(text, path):
+def _parse_legacy(text: str, path: str | Path) -> Document:
     pages = [[]]
     rows = []
     diagram_open = aside_open = False
 
     def flush():
         if rows:
-            pages[-1].append(Block("body", tuple(Row(parts) for parts in rows), aside=aside_open))
+            pages[-1].append(LegacyText("body", tuple(Row(parts) for parts in rows), aside=aside_open))
             rows.clear()
 
     for line_number, raw in enumerate(text.splitlines(), 1):
@@ -422,7 +363,7 @@ def _parse_legacy(text, path):
                     raise ValueError("Exercise number inside a diagram or aside.")
                 tex = number_text(match[1])
                 pages[-1].append(
-                    Block("number", (Row((Part("math", tex),), number=True, break_before=True),))
+                    LegacyText("number", (Row((Part("math", tex),), number=True, break_before=True),))
                 )
             elif match := MARK.fullmatch(line):
                 flush()
@@ -430,13 +371,13 @@ def _parse_legacy(text, path):
                 if diagram_open or aside_open or not 20 <= height <= 150:
                     raise ValueError("Diagram height must be 20–150 mm. Nested blocks are unsupported.")
                 diagram_open = True
-                pages[-1].append(Block("diagram_start", height=height))
+                pages[-1].append(DiagramStart(height))
             elif line == "[/diagram]":
                 flush()
                 if not diagram_open:
                     raise ValueError("Missing diagram opening marker.")
                 diagram_open = False
-                pages[-1].append(Block("diagram_end"))
+                pages[-1].append(DiagramEnd())
             elif line == "[aside]":
                 flush()
                 if aside_open or diagram_open:
@@ -456,10 +397,10 @@ def _parse_legacy(text, path):
     flush()
     if diagram_open or aside_open or not pages[-1]:
         raise ValueError("Unclosed block or empty final page.")
-    return pages
+    return Document(pages=tuple(LegacyPage(blocks=tuple(blocks)) for blocks in pages))
 
 
-def parse_file(path):
+def parse_file(path: str | Path) -> Document:
     path = Path(path)
     text = path.read_text(encoding="utf-8-sig")
     if any(MARKUP_HINT.match(line) for line in text.splitlines()):
@@ -467,7 +408,7 @@ def parse_file(path):
     return _parse_legacy(text, path)
 
 
-def parse_marked_page(text, path):
+def parse_marked_page(text: str, path: str | Path) -> Page:
     """Validate a single A4 source with an explicit @page header."""
     text = text.removeprefix("\ufeff")
     for number, raw in enumerate(text.splitlines(), 1):
@@ -478,10 +419,12 @@ def parse_marked_page(text, path):
         if comment and comment[1].split(maxsplit=1)[0] == "@page":
             break
         raise ValueError(f"{path}:{number}: the first directive must be @page id=... format=A4")
-    pages = _parse_marked(text, path)
+    pages = _parse_marked(text, path).pages
     if len(pages) != 1:
         raise ValueError(f"{path}: expected one @page per source file")
-    return pages[0]
+    page, = pages
+    assert isinstance(page, Page)
+    return page
 
 
 def resolve_sources(paths):
@@ -512,24 +455,5 @@ def resolve_sources(paths):
     return output
 
 
-def parse(path):
-    """Parse one source file (legacy helper)."""
-    return parse_file(path)
-
-
-def parse_sources(paths):
-    sources = resolve_sources(paths)
-    pages = []
-    for source in sources:
-        pages.extend(parse_file(source))
-    return pages
-
-
-def requests(pages):
-    for page in pages:
-        for block in page:
-            for row in block.rows:
-                for part in row.parts:
-                    yield part.kind, part.text
-                    for alternative in part.continuation:
-                        yield "math", alternative
+def parse_sources(paths) -> Document:
+    return Document(pages=tuple(page for path in resolve_sources(paths) for page in parse_file(path).pages))

@@ -1,6 +1,7 @@
 """Make and verify A4 PNG, SVG, individual PDFs and the combined PDF."""
 
 import argparse
+from dataclasses import asdict
 import io
 import json
 import math
@@ -12,6 +13,8 @@ from xml.sax.saxutils import quoteattr
 import pymupdf as fitz
 from PIL import Image, ImageDraw, ImageFont
 
+from scrawler_mcp.domain.document import Block, PageBlock
+from scrawler_mcp.domain.layout import LayoutScale
 from scrawler_mcp.render.layout import FitError, PAGE_H, PAGE_W, PT_PER_MM, layout
 from scrawler_mcp.source import parse_sources, resolve_sources
 
@@ -166,6 +169,13 @@ def review_sheets(stage, placed, target):
     return names
 
 
+def block_report(block: PageBlock) -> dict:
+    if isinstance(block, Block):
+        return {"kind": block.kind, "id": block.id, "role": block.role, "task": block.task,
+                "figure": asdict(block.figure) if block.figure else None}
+    return {"kind": block.kind, "id": "", "role": "", "task": "", "figure": None}
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path, nargs="+")
@@ -181,14 +191,16 @@ def main():
     output = work.parent / "output"
     if not args.check_only and output.exists():
         raise FileExistsError(f"{output} already exists. Move it into work to preserve it before exporting again.")
-    pages = parse_sources(sources)
+    document = parse_sources(sources)
     cache = json.loads((work / "ink-cache.json").read_text(encoding="utf-8"))["items"]
-    options = {"size_factor": args.size_factor, "density": args.density}
-    placed, scale = layout(pages, cache, args.seed, args.margin_mm, **options)
+    if (args.size_factor is None) != (args.density is None):
+        raise ValueError("Set both size_factor and density for fixed page layout.")
+    fixed = LayoutScale(args.size_factor, args.density) if args.size_factor is not None else None
+    placed, scale = layout(document, cache, args.seed, args.margin_mm, fixed=fixed)
     checked = [args.seed]
     for seed in range(args.seed + 1, args.seed + args.check_seeds + 1):
         try:
-            layout(pages, cache, seed, args.margin_mm, **options)
+            layout(document, cache, seed, args.margin_mm, fixed=fixed)
         except FitError as exc:
             raise FitError(f"Geometry check failed for seed {seed}. {exc}") from exc
         checked.append(seed)
@@ -208,19 +220,10 @@ def main():
         "pages": [
             {
                 "diagrams_mm": page.diagrams,
-                "blocks": [
-                    {
-                        "kind": block.kind,
-                        "id": block.id,
-                        "role": block.role,
-                        "task": block.task,
-                        "figure": vars(block.figure) if block.figure else None,
-                    }
-                    for block in blocks
-                ],
+                "blocks": [block_report(block) for block in source.blocks],
                 "rows": page.rows,
             }
-            for blocks, page in zip(pages, placed)
+            for source, page in zip(document.pages, placed, strict=True)
         ],
     }
     report_name = "layout-check.json" if args.check_only else "layout-report.json"

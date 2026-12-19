@@ -3,7 +3,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scrawler_mcp.pdf.markup import Section, markup
-from scrawler_mcp.source import Figure, _parse_marked, parse_file
+from scrawler_mcp.domain.content import Figure
+from scrawler_mcp.source import _parse_marked, parse_file
 
 
 PAGE = "// @page id=01 format=A4\n"
@@ -12,7 +13,7 @@ SETUP = "// @block id=B01 role=setup task=28.25.1\n28.25.1\nУсловие.\n// 
 
 class MarkedSourceTests(unittest.TestCase):
     def parse(self, text):
-        return _parse_marked(text, "pages.txt")
+        return [page.blocks for page in _parse_marked(text, "pages.txt").pages]
 
     def test_decimals_stay_in_calculations(self):
         blocks = self.parse(
@@ -135,10 +136,10 @@ class MarkedSourceTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             legacy = Path(directory) / "pages.md"
             legacy.write_text("# 28.25.1\nУсловие.\n---\n$1.25$\n", encoding="utf-8-sig")
-            self.assertEqual(len(parse_file(legacy)), 2)
+            self.assertEqual(len(parse_file(legacy).pages), 2)
             marked = Path(directory) / "page.txt"
             marked.write_text("\u00a0//\u00a0@page id=01 format=A4\n" + SETUP, encoding="utf-8-sig")
-            self.assertEqual(parse_file(marked), self.parse(PAGE + SETUP))
+            self.assertEqual(parse_file(marked), _parse_marked(PAGE + SETUP, marked))
 
 
 if __name__ == "__main__":
