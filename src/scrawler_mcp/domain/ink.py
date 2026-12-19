@@ -26,12 +26,10 @@ class InkVariant(
     @property
     def recognition_warning(self) -> bool:
         """Fall back to the error rate in older caches."""
-
         return bool(self.cer) if self.misread is None else self.misread
 
     def review_notes(self) -> dict[str, list[str] | bool | str]:
         """Combine formula risks and text recognition mismatches."""
-
         notes: dict[str, list[str] | bool | str] = {**self.risk}
         if self.misread is True:
             notes["misread"] = self.guess
@@ -51,6 +49,5 @@ class InkCache(BaseModel, strict=True, extra="forbid"):
         self, kind: PartKind, text: str, occurrence: int
     ) -> InkVariant:
         """Cycle through the saved variants of a repeated fragment."""
-
         variants = self.items[kind][text]
         return variants[occurrence % len(variants)]

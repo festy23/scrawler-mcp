@@ -25,7 +25,6 @@ class Part:
 
     def __post_init__(self) -> None:
         """Limit continuations to formulas split into several pieces."""
-
         if self.continuation and (
             self.kind != "math" or len(self.continuation) == 1
         ):
@@ -60,7 +59,6 @@ class Figure:
 
     def __post_init__(self) -> None:
         """Check the width and height against the chosen side."""
-
         if self.side == "full":
             if self.width_pct != FULL_WIDTH:
                 msg = "width_pct must be 100 for side=full"

@@ -11,6 +11,8 @@
 
 ## Что сверять при изменениях
 
+[Архитектура и доменные модели](architecture.md) описывают границы пакета и форматы данных.
+
 - [install.py](../src/scrawler_mcp/install.py) готовит окружения. [generate.py](../src/scrawler_mcp/generate.py) запускает CLI.
   [source.py](../src/scrawler_mcp/source.py) разбирает разметку. [mcp_server.py](../src/scrawler_mcp/mcp_server.py) описывает контракт MCP.
 - При изменении инструмента сверь имена, типы, значения по умолчанию, исключения и примеры JSON в его навыке.
@@ -47,5 +49,5 @@ uv pip install --torch-backend cpu -r model/requirements.txt --editable ".[mcp,e
 uvx ty@1.5.0 check --python .venv .
 ```
 
-ty считает все нарушения ошибками и проверяет платформенные ветки кода, включая скрипты с метаданными PEP 723.
+ty считает все нарушения ошибками и проверяет платформенные ветки кода, включая скрипты запуска.
 Для статического анализа веса модели не нужны.

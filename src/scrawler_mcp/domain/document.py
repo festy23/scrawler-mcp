@@ -28,7 +28,6 @@ class Block:
 
     def __post_init__(self) -> None:
         """Resolve numbering and figure constraints on a complete block."""
-
         if self.role == "figure":
             if (
                 not self.figure
@@ -59,7 +58,6 @@ class Block:
     @property
     def starts_number(self) -> bool:
         """Return whether a figure can follow the task number."""
-
         return bool(self.rows) and self.rows[0].number
 
 
@@ -73,7 +71,6 @@ class LegacyText:
 
     def __post_init__(self) -> None:
         """Keep exercise numbers out of ordinary paragraphs."""
-
         if self.kind == "number":
             if len(self.rows) != 1 or not self.rows[0].number or self.aside:
                 msg = "An exercise number requires a single heading row"
@@ -112,7 +109,6 @@ class LegacyPage(BaseModel, frozen=True, strict=True, extra="forbid"):
     @model_validator(mode="after")
     def check_diagrams(self) -> Self:
         """Reject missing, nested or unmatched diagram markers."""
-
         diagram = False
         for block in self.blocks:
             if isinstance(block, DiagramStart):
@@ -143,7 +139,6 @@ class Page(BaseModel, frozen=True, strict=True, extra="forbid"):
     @model_validator(mode="after")
     def unique_ids(self) -> Self:
         """Prevent ambiguous anchors on a single page."""
-
         blocks = set()
         figures = set()
         for block in self.blocks:
@@ -168,7 +163,6 @@ class Document[P: Page | LegacyPage](
 
     def parts(self) -> Iterator[Part]:
         """Yield fragments in reading order, skipping layout markers."""
-
         for page in self.pages:
             for block in page.blocks:
                 if isinstance(block, (Block, LegacyText)):
@@ -177,7 +171,6 @@ class Document[P: Page | LegacyPage](
 
     def ink_requests(self) -> dict[tuple[PartKind, str], int]:
         """Count distinct variants in order of first use."""
-
         counts: Counter[tuple[PartKind, str]] = Counter()
         for part in self.parts():
             counts[part.kind, part.text] += 1
