@@ -1,0 +1,12 @@
+# Scrawler MCP
+
+**Комментарии в коде запрещены.** Исключение допустимо, только если смысл нельзя выразить
+именами, структурой кода или тестом. В таком случае кратко обоснуй необходимость комментария в описании изменения.
+
+| Задача | Документация | Навык |
+|---|---|---|
+| Установка, подключение и свой почерк | [Настройка](docs/setup.md) | [scrawler-mcp-setup](.agents/skills/scrawler-mcp-setup/SKILL.md) |
+| Разметка, проверка и генерация | [Страницы](docs/pages.md) | [scrawler-mcp-generate](.agents/skills/scrawler-mcp-generate/SKILL.md) |
+| Сверка готового листа | [Проверка результата](docs/review.md) | [scrawler-mcp-review](.agents/skills/scrawler-mcp-review/SKILL.md) |
+| Изменение кода и тесты | [Разработка](docs/development.md) | — |
+| Создание и обновление навыков | [Разработка](docs/development.md) | [skill-builder из репозитория](.agents/skills/skill-builder/SKILL.md) |
